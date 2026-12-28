@@ -126,15 +126,15 @@ class WarehouseDB {
     const ungrouped = this.db.prepare('SELECT id, name FROM products WHERE is_active = 1 AND group_id IS NULL').all();
     if (!ungrouped.length) return { categorized: 0, remaining: 0 };
 
-    const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd').trim();
+    const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').trim();
     const pickGroupCode = (name) => {
       const n = norm(name);
       if (/(dong ho|hop bao ve|hop dong ho)/.test(n)) return 'DHN';
-      if (/^(ong|ong )/.test(n) || /ong (pvc|upvc|pe|hdpe|nhua|kem|thep|gang)/.test(n)) return 'ONG';
-      if (/^(van|bom|bet|phao|romine)/.test(n) || /(van khoa|van 1 chieu|van xa|van bi|van cong|van buom|romine|phao)/.test(n)) return 'VAN';
-      if (/(bulon|bu long|ron|keo|bang keo|long den|oc vit|tan inox)/.test(n)) return 'VTP';
-      if (/(hoa chat|clo|chlorine|phen|javen|pac)/.test(n)) return 'HC';
-      if (/(coude|manchon|tec|te|dau|moi|kep|nut|mat bich|kieng|rac co|dai|bu|chup|conse|coporation|hai dau|noi|mang song|co|bich)/.test(n)) return 'PK';
+      if (/^(ong\b|ong )/.test(n) || /\bong (pvc|upvc|pe|hdpe|nhua|kem|thep|gang)\b/.test(n)) return 'ONG';
+      if (/^(van\b|bom\b|bet\b|phao\b|romine|hop van)/.test(n) || /\b(van khoa|van 1 chieu|van xa|van bi|van cong|van buom|hop van|romine|phao)\b/.test(n)) return 'VAN';
+      if (/(bulon|bu long|ron\b|keo\b|bang keo|long den|oc vit|tan inox)/.test(n)) return 'VTP';
+      if (/(hoa chat|clo\b|chlorine|phen\b|javen|pac\b)/.test(n)) return 'HC';
+      if (/(coude|manchon|tec\b|te\b|dau\b|moi\b|kep\b|nut\b|mat bich|kieng\b|rac co|dai\b|bu\b|chup\b|conse|coporation|hai dau|noi\b|mang song|co\b|bich\b)/.test(n)) return 'PK';
       return null;
     };
 

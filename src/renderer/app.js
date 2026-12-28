@@ -68,6 +68,16 @@ async function callApi(promise) {
   return res.data;
 }
 
+let modalBackStack = [];
+
+function pushModalBack(fn) {
+  if (typeof fn === 'function') modalBackStack.push(fn);
+}
+
+function clearModalBackStack() {
+  modalBackStack = [];
+}
+
 function openModal(title, bodyHtml, footerHtml = '') {
   document.getElementById('modalTitle').textContent = title;
   document.getElementById('modalBody').innerHTML = bodyHtml;
@@ -75,7 +85,13 @@ function openModal(title, bodyHtml, footerHtml = '') {
   document.getElementById('modalOverlay').classList.remove('hidden');
 }
 
-function closeModal() {
+function closeModal(forceCloseAll = false) {
+  if (!forceCloseAll && modalBackStack.length > 0) {
+    const goBack = modalBackStack.pop();
+    goBack();
+    return;
+  }
+  modalBackStack = [];
   document.getElementById('modalOverlay').classList.add('hidden');
 }
 
@@ -462,7 +478,7 @@ function renderQuickSearchResults(q) {
         ${list.map((p) => `<tr>
           <td><b>${p.code}</b></td><td>${p.name}</td><td>${p.base_unit_name}</td>
           <td class="num"><b style="${Number(p.current_stock) < 0 ? 'color:#dc2626' : ''}">${fmtNum(p.current_stock)}</b></td>
-          <td><button class="btn-mini" onclick="closeModal();openStockCardFor(${p.id})">Xem Thẻ kho</button></td>
+          <td><button class="btn-mini" onclick="pushModalBack(() => openQuickSearch());openStockCardFor(${p.id})">Xem Thẻ kho</button></td>
         </tr>`).join('') || '<tr><td colspan="5" style="text-align:center">Không tìm thấy vật tư phù hợp.</td></tr>'}
       </tbody>
     </table>
@@ -508,11 +524,14 @@ function openVoucherModal(type, prefill = null) {
       <label>Diễn giải / Ghi chú (Công trình, lý do xuất nhập)</label>
       <input id="vNote" value="${prefill?.note || ''}" placeholder="Nhập diễn giải chứng từ..." />
     </div>
-    <div class="barcode-bar">
-      <span>⚡ Quét Barcode / Gõ mã nhanh:</span>
-      <input id="vQuickScan" placeholder="Quét mã vạch hoặc gõ mã vật tư rồi nhấn Enter (+1 SL tự động)..." onkeydown="handleQuickScanKey(event, '${type}')" />
-      <button class="btn btn-success" onclick="openMultiPickModal('${type}')">☑️ Chọn nhiều / Tất cả</button>
-      <button class="btn btn-primary" onclick="addVoucherLine('${type}')">+ Thêm dòng</button>
+    <div class="barcode-bar" style="position:relative;flex-wrap:wrap">
+      <span>🔍 Tìm & thêm nhanh vật tư:</span>
+      <div style="flex:1;min-width:240px;position:relative">
+        <input id="vQuickScan" style="width:100%" autocomplete="off" placeholder="Gõ tên hoặc mã vật tư (VD: pvc90, pe 160, đồng hồ) để gợi ý & thêm..." oninput="renderVoucherQuickSuggest('${type}')" onkeydown="handleQuickScanKey(event, '${type}')" />
+        <div id="vQuickSuggest" style="display:none;position:absolute;left:0;right:0;top:100%;margin-top:3px;background:#fff;border:1px solid #0284c7;border-radius:6px;box-shadow:0 8px 20px rgba(0,0,0,0.16);z-index:50;max-height:260px;overflow-y:auto"></div>
+      </div>
+      <button type="button" class="btn btn-success" onclick="openMultiPickModal('${type}')">☑️ Chọn nhiều / Tất cả</button>
+      <button type="button" class="btn btn-primary" onclick="addVoucherLine('${type}')">+ Thêm dòng</button>
     </div>
     <table class="data-table">
       <thead>
@@ -522,12 +541,14 @@ function openVoucherModal(type, prefill = null) {
           <th>ĐVT</th>
           ${type === 'KK' ? '<th class="num">Tồn sổ sách</th><th class="num">SL thực tế</th><th class="num">Chênh lệch (+/-)</th>' : '<th class="num">Số lượng</th>'}
           <th class="num">Đơn giá</th>
+          <th class="num">Thành tiền</th>
           <th>Vị trí</th>
           <th></th>
         </tr>
       </thead>
       <tbody id="vLinesBody"></tbody>
     </table>
+    <div id="vSummaryBar" style="margin-top:8px;padding:8px 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px"></div>
   `, `
     <button class="btn btn-secondary" onclick="closeModal()">Hủy (Esc)</button>
     <button class="btn btn-primary" onclick="submitVoucher('${type}', true)">💾 Lưu & In ngay</button>
@@ -538,57 +559,174 @@ function openVoucherModal(type, prefill = null) {
   setTimeout(() => document.getElementById('vQuickScan')?.focus(), 60);
 }
 
-function handleQuickScanKey(e, type) {
-  if (e.key !== 'Enter') return;
-  e.preventDefault();
-  const code = e.target.value.trim().toLowerCase();
-  if (!code) return;
-  const prod = state.master.products.find((p) => p.code.toLowerCase() === code || (p.barcode || '').toLowerCase() === code);
-  if (!prod) {
-    showToast(`Không tìm thấy mã "${e.target.value}"!`);
-    e.target.select();
+function renderVoucherQuickSuggest(type) {
+  const inp = document.getElementById('vQuickScan');
+  const box = document.getElementById('vQuickSuggest');
+  if (!inp || !box) return;
+  const q = inp.value.trim();
+  if (!q) {
+    box.style.display = 'none';
+    box.innerHTML = '';
     return;
+  }
+  const hits = searchProductsSmart(state.master.products || [], q).slice(0, 12);
+  if (!hits.length) {
+    box.style.display = 'block';
+    box.innerHTML = `<div style="padding:10px 12px;color:#b45309;font-size:12.5px">Không tìm thấy vật tư phù hợp với "${escHtml(q)}".</div>`;
+    return;
+  }
+  box.style.display = 'block';
+  box.innerHTML = hits.map((p, idx) => `
+    <div style="padding:7px 11px;border-bottom:1px solid #f1f5f9;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;${idx === 0 ? 'background:#f0f9ff;' : ''}"
+         onmouseover="this.style.background='#e0f2fe'" onmouseout="this.style.background='${idx === 0 ? '#f0f9ff' : '#fff'}'"
+         onclick="pickVoucherQuickProduct(${p.id}, '${type}')">
+      <div>
+        <b style="color:#0369a1">${escHtml(p.code)}</b> — <span>${escHtml(p.name)}</span>
+        <span style="font-size:11.5px;color:#64748b;margin-left:6px">(${escHtml(p.base_unit_name || '')})</span>
+      </div>
+      <div style="white-space:nowrap;font-size:12px;color:#334155">
+        Giá: <b>${fmtNum(p.default_import_price)}</b> | Tồn: <b style="${Number(p.current_stock) < 0 ? 'color:#dc2626' : 'color:#0f766e'}">${fmtNum(p.current_stock)}</b>
+      </div>
+    </div>
+  `).join('');
+}
+
+function pickVoucherQuickProduct(prodId, type) {
+  const prod = (state.master.products || []).find((p) => p.id === prodId);
+  if (!prod) return;
+  // Nếu bảng chỉ đang có 1 dòng mặc định đầu tiên chưa sửa gì và khác mã vừa chọn -> thay luôn dòng đó cho gọn
+  const p0 = state.master.products?.[0];
+  if (
+    !editingVoucherId &&
+    draftItems.length === 1 &&
+    p0 &&
+    draftItems[0].product_id === p0.id &&
+    prod.id !== p0.id &&
+    Number(draftItems[0].qty_input) === 1 &&
+    !draftItems[0]._touched
+  ) {
+    draftItems = [];
   }
   const existing = draftItems.find((it) => it.product_id === prod.id);
   if (existing) {
-    existing.qty_input = Number(existing.qty_input) + 1;
+    if (type !== 'KK') existing.qty_input = Number(existing.qty_input) + 1;
+    existing._touched = true;
+    showToast(type === 'KK' ? `${prod.name} đã có trên phiếu!` : `+1 ${prod.name}`);
   } else {
+    const bookStock = Number(prod.current_stock || 0);
     draftItems.push({
-      product_id: prod.id, to_product_id: prod.id, unit_id: prod.base_unit_id, conversion_rate: 1,
-      qty_input: 1, to_qty_base: 1, unit_price: prod.default_import_price || 0, location_id: ''
+      product_id: prod.id,
+      to_product_id: prod.id,
+      unit_id: prod.base_unit_id,
+      conversion_rate: 1,
+      qty_input: type === 'KK' ? 0 : 1,
+      actual_qty: type === 'KK' ? bookStock : undefined,
+      to_qty_base: 1,
+      unit_price: prod.default_import_price || 0,
+      location_id: '',
+      _touched: true
     });
+    showToast(`Đã thêm: ${prod.name}`);
   }
-  e.target.value = '';
+  const inp = document.getElementById('vQuickScan');
+  const box = document.getElementById('vQuickSuggest');
+  if (inp) { inp.value = ''; inp.focus(); }
+  if (box) { box.style.display = 'none'; box.innerHTML = ''; }
   renderVoucherLines(type);
-  showToast(`+1 ${prod.name}`);
+}
+
+function handleQuickScanKey(e, type) {
+  if (e.key === 'Escape') {
+    const box = document.getElementById('vQuickSuggest');
+    if (box && box.style.display !== 'none') {
+      e.stopPropagation();
+      box.style.display = 'none';
+    }
+    return;
+  }
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  const raw = e.target.value.trim();
+  if (!raw) return;
+  const low = raw.toLowerCase();
+  // Ưu tiên khớp đúng mã/barcode trước, nếu không thì chọn gợi ý đầu tiên từ tìm kiếm thông minh
+  const exact = state.master.products.find((p) => p.code.toLowerCase() === low || (p.barcode || '').toLowerCase() === low);
+  const prod = exact || searchProductsSmart(state.master.products || [], raw)[0];
+  if (!prod) {
+    showToast(`Không tìm thấy vật tư "${raw}"!`);
+    e.target.select();
+    return;
+  }
+  pickVoucherQuickProduct(prod.id, type);
 }
 
 function addVoucherLine(type) {
   const prods = state.master.products;
   if (!prods.length) return appAlert('Chưa có Hàng hóa trong Danh mục! Hãy thêm Hàng hóa trước.');
   const p0 = prods[0];
+  const bookStock = Number(p0.current_stock || 0);
   draftItems.push({
     product_id: p0.id, to_product_id: p0.id, unit_id: p0.base_unit_id, conversion_rate: 1,
-    qty_input: 1, to_qty_base: 1, unit_price: p0.default_import_price || 0, location_id: ''
+    qty_input: type === 'KK' ? 0 : 1,
+    actual_qty: type === 'KK' ? bookStock : undefined,
+    to_qty_base: 1, unit_price: p0.default_import_price || 0, location_id: ''
   });
   renderVoucherLines(type);
 }
 
+function updateVoucherSummary(type) {
+  const bar = document.getElementById('vSummaryBar');
+  if (!bar) return;
+  let totalQty = 0;
+  let totalAmt = 0;
+  draftItems.forEach((it, idx) => {
+    const qty = Number(it.qty_input || 0);
+    const rate = Number(it.conversion_rate || 1);
+    const price = Number(it.unit_price || 0);
+    const lineAmt = qty * rate * price;
+    totalQty += Math.abs(qty);
+    totalAmt += lineAmt;
+    const cell = document.getElementById(`vLineAmt_${idx}`);
+    if (cell) cell.textContent = fmtMoney(lineAmt);
+  });
+  bar.innerHTML = `
+    <div><b>Tổng số dòng:</b> ${draftItems.length} vật tư &nbsp;|&nbsp; <b>Tổng SL:</b> ${fmtNum(totalQty)}</div>
+    <div style="font-size:14px;color:#0369a1"><b>Tổng cộng tiền: ${fmtMoney(totalAmt)} đ</b></div>
+  `;
+}
+
+function onLineQtyInput(idx, val, type) {
+  draftItems[idx].qty_input = Number(val || 0);
+  draftItems[idx]._touched = true;
+  updateVoucherSummary(type);
+}
+
+function onLinePriceInput(idx, val, type) {
+  draftItems[idx].unit_price = Number(val || 0);
+  draftItems[idx]._touched = true;
+  updateVoucherSummary(type);
+}
+
 function renderVoucherLines(type) {
   const tbody = document.getElementById('vLinesBody');
-  const prodOpts = (sel) => state.master.products.map((p) => `<option value="${p.id}" ${p.id == sel ? 'selected' : ''}>${p.code} - ${p.name}</option>`).join('');
-  const locOpts = (sel) => `<option value="">--</option>` + state.master.locations.map((l) => `<option value="${l.id}" ${l.id == sel ? 'selected' : ''}>${l.code}</option>`).join('');
+  const prodOpts = (sel) => state.master.products.map((p) => `<option value="${p.id}" ${p.id == sel ? 'selected' : ''}>${escHtml(p.code)} - ${escHtml(p.name)}</option>`).join('');
+  const locOpts = (sel) => `<option value="">--</option>` + state.master.locations.map((l) => `<option value="${l.id}" ${l.id == sel ? 'selected' : ''}>${escHtml(l.code)}</option>`).join('');
+  const showStockHint = type === 'PX' || type === 'CK' || type === 'CM';
 
   tbody.innerHTML = draftItems.map((it, idx) => {
     const p = state.master.products.find((x) => x.id == it.product_id) || state.master.products[0];
     const convs = state.master.conversions.filter((c) => c.product_id == p.id);
     const unitOpts = [
-      `<option value="${p.base_unit_id}|1" ${it.unit_id == p.base_unit_id ? 'selected' : ''}>${p.base_unit_name} (x1)</option>`,
-      ...convs.map((c) => `<option value="${c.unit_id}|${c.conversion_rate}" ${it.unit_id == c.unit_id ? 'selected' : ''}>${c.unit_name} (x${c.conversion_rate})</option>`)
+      `<option value="${p.base_unit_id}|1" ${it.unit_id == p.base_unit_id ? 'selected' : ''}>${escHtml(p.base_unit_name)} (x1)</option>`,
+      ...convs.map((c) => `<option value="${c.unit_id}|${c.conversion_rate}" ${it.unit_id == c.unit_id ? 'selected' : ''}>${escHtml(c.unit_name)} (x${c.conversion_rate})</option>`)
     ].join('');
+    const lineAmt = Number(it.qty_input || 0) * Number(it.conversion_rate || 1) * Number(it.unit_price || 0);
 
     return `<tr>
-      <td><select onchange="onLineProdChange(${idx}, this.value, '${type}')">${prodOpts(it.product_id)}</select></td>
+      <td>
+        <select onchange="onLineProdChange(${idx}, this.value, '${type}')">${prodOpts(it.product_id)}</select>
+        ${showStockHint ? `<div style="font-size:11px;margin-top:2px;color:${Number(p.current_stock) <= 0 ? '#dc2626' : '#0f766e'}">Tồn hiện tại: <b>${fmtNum(p.current_stock)} ${escHtml(p.base_unit_name || '')}</b></div>` : ''}
+      </td>
       ${type === 'CM' ? `
         <td><select onchange="draftItems[${idx}].to_product_id=Number(this.value)">${prodOpts(it.to_product_id)}</select></td>
         <td><input type="number" step="any" style="width:75px" value="${it.to_qty_base}" onchange="draftItems[${idx}].to_qty_base=Number(this.value)" /></td>
@@ -603,12 +741,14 @@ function renderVoucherLines(type) {
           <td><input type="number" step="any" style="width:82px" value="${actualVal}" onchange="onKKActualChange(${idx}, this.value, ${bookStock})" /></td>
           <td class="num"><b style="color:${diffVal < 0 ? '#dc2626' : (diffVal > 0 ? '#16a34a' : '#64748b')}">${diffVal > 0 ? '+' : ''}${fmtNum(diffVal)}</b></td>
         `;
-      })() : `<td><input type="number" step="any" style="width:75px" value="${it.qty_input}" onchange="draftItems[${idx}].qty_input=Number(this.value)" /></td>`}
-      <td><input type="number" step="any" style="width:100px" value="${it.unit_price}" onchange="draftItems[${idx}].unit_price=Number(this.value)" /></td>
+      })() : `<td><input type="number" step="any" style="width:75px" value="${it.qty_input}" oninput="onLineQtyInput(${idx}, this.value, '${type}')" /></td>`}
+      <td><input type="number" step="any" style="width:98px" value="${it.unit_price}" oninput="onLinePriceInput(${idx}, this.value, '${type}')" /></td>
+      <td class="num" id="vLineAmt_${idx}" style="font-weight:600;white-space:nowrap">${fmtMoney(lineAmt)}</td>
       <td><select onchange="draftItems[${idx}].location_id=this.value?Number(this.value):null">${locOpts(it.location_id)}</select></td>
-      <td><button class="btn btn-danger" style="padding:3px 7px" onclick="draftItems.splice(${idx},1);renderVoucherLines('${type}')">✕</button></td>
+      <td><button type="button" class="btn btn-danger" style="padding:3px 7px" onclick="draftItems.splice(${idx},1);renderVoucherLines('${type}')">✕</button></td>
     </tr>`;
   }).join('');
+  updateVoucherSummary(type);
 }
 
 function onLineProdChange(idx, prodId, type) {
@@ -617,6 +757,11 @@ function onLineProdChange(idx, prodId, type) {
   draftItems[idx].unit_id = p.base_unit_id;
   draftItems[idx].conversion_rate = 1;
   draftItems[idx].unit_price = p.default_import_price || 0;
+  draftItems[idx]._touched = true;
+  if (type === 'KK') {
+    draftItems[idx].actual_qty = Number(p.current_stock || 0);
+    draftItems[idx].qty_input = 0;
+  }
   renderVoucherLines(type);
 }
 
@@ -826,19 +971,46 @@ async function submitVoucher(type, printAfter = false) {
     : await callApi(window.api.createVoucher(payload));
   editingVoucherId = null;
   state.masterDirty = true;
-  closeModal();
   showToast(isEdit ? `Đã cập nhật chứng từ ${res.voucher_no}!` : `Đã lưu chứng từ ${res.voucher_no}!`);
   await switchModule(state.currentModule);
   if (printAfter) openPrintPreviewModal(res.id);
+  else closeModal();
 }
 
 // ===== BẢNG KÊ CHỨNG TỪ (TÌM NHANH + NHÂN BẢN + CHỌN MẪU IN) =====
+function applyDatePreset(fromId, toId, preset, onDone) {
+  const now = new Date();
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  let from = iso(now);
+  let to = iso(now);
+  if (preset === 'THIS_MONTH') {
+    from = iso(new Date(now.getFullYear(), now.getMonth(), 1));
+  } else if (preset === 'LAST_MONTH') {
+    from = iso(new Date(now.getFullYear(), now.getMonth() - 1, 1));
+    to = iso(new Date(now.getFullYear(), now.getMonth(), 0));
+  } else if (preset === 'THIS_YEAR') {
+    from = `${now.getFullYear()}-01-01`;
+  }
+  const fEl = document.getElementById(fromId);
+  const tEl = document.getElementById(toId);
+  if (fEl) fEl.value = from;
+  if (tEl) tEl.value = to;
+  if (typeof onDone === 'function') onDone();
+}
+
 async function openVoucherList(type, title) {
+  const safeTitle = escHtml(title).replace(/'/g, "\\'");
   openModal(title, `
     <div class="filter-bar">
-      <div class="form-group" style="flex:1"><label>Tìm nhanh (Số phiếu, Diễn giải, Đối tượng)</label><input id="vlSearch" placeholder="Gõ để lọc tức thì..." oninput="debouncedLoadVoucherList('${type}', '${title}')" /></div>
-      <div class="form-group"><label>Từ ngày</label><input type="date" id="vlFrom" value="${firstDayOfMonthISO()}" onchange="loadVoucherListData('${type}', '${title}')" /></div>
-      <div class="form-group"><label>Đến ngày</label><input type="date" id="vlTo" value="${todayISO()}" onchange="loadVoucherListData('${type}', '${title}')" /></div>
+      <div class="form-group" style="flex:1"><label>Tìm nhanh (Số phiếu, Diễn giải, Đối tượng)</label><input id="vlSearch" placeholder="Gõ để lọc tức thì..." oninput="debouncedLoadVoucherList('${type}', '${safeTitle}')" /></div>
+      <div class="form-group"><label>Từ ngày</label><input type="date" id="vlFrom" value="${firstDayOfMonthISO()}" onchange="loadVoucherListData('${type}', '${safeTitle}')" /></div>
+      <div class="form-group"><label>Đến ngày</label><input type="date" id="vlTo" value="${todayISO()}" onchange="loadVoucherListData('${type}', '${safeTitle}')" /></div>
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:-4px 0 8px">
+      <button type="button" class="btn-mini" onclick="applyDatePreset('vlFrom','vlTo','TODAY', () => loadVoucherListData('${type}', '${safeTitle}'))">Hôm nay</button>
+      <button type="button" class="btn-mini" onclick="applyDatePreset('vlFrom','vlTo','THIS_MONTH', () => loadVoucherListData('${type}', '${safeTitle}'))">Tháng này</button>
+      <button type="button" class="btn-mini" onclick="applyDatePreset('vlFrom','vlTo','LAST_MONTH', () => loadVoucherListData('${type}', '${safeTitle}'))">Tháng trước</button>
+      <button type="button" class="btn-mini" onclick="applyDatePreset('vlFrom','vlTo','THIS_YEAR', () => loadVoucherListData('${type}', '${safeTitle}'))">Cả năm nay</button>
     </div>
     <div id="vlTableWrap"></div>
   `, `<button class="btn btn-secondary" onclick="closeModal()">Đóng</button>`);
@@ -866,10 +1038,10 @@ async function loadVoucherListData(type, title) {
           <td>${v.partner_name || ''}</td><td>${v.note || ''}</td>
           <td class="num">${canCost ? fmtMoney(v.total_amount) : '***'}</td>
           <td style="white-space:nowrap">
-            <button class="btn btn-primary" style="padding:3px 7px" onclick="openPrintPreviewModal(${v.id})" title="Chọn mẫu in & Xem trước">🖨️ In</button>
-            <button class="btn btn-success" style="padding:3px 7px" onclick="editVoucherUI(${v.id})" title="Mở lại phiếu để sửa vật tư, số lượng, đơn giá">✏️ Sửa</button>
-            <button class="btn btn-secondary" style="padding:3px 7px" onclick="duplicateVoucher(${v.id})" title="Nhân bản phiếu này">📋 Copy</button>
-            <button class="btn btn-danger" style="padding:3px 7px" onclick="deleteVoucherUI(${v.id}, '${type}', '${title}')">Xóa</button>
+            <button class="btn btn-primary" style="padding:3px 7px" onclick="pushModalBack(() => openVoucherList('${type}', '${escHtml(title).replace(/'/g, "\\'")}'));openPrintPreviewModal(${v.id})" title="Chọn mẫu in & Xem trước">🖨️ In</button>
+            <button class="btn btn-success" style="padding:3px 7px" onclick="pushModalBack(() => openVoucherList('${type}', '${escHtml(title).replace(/'/g, "\\'")}'));editVoucherUI(${v.id})" title="Mở lại phiếu để sửa vật tư, số lượng, đơn giá">✏️ Sửa</button>
+            <button class="btn btn-secondary" style="padding:3px 7px" onclick="pushModalBack(() => openVoucherList('${type}', '${escHtml(title).replace(/'/g, "\\'")}'));duplicateVoucher(${v.id})" title="Nhân bản phiếu này">📋 Copy</button>
+            <button class="btn btn-danger" style="padding:3px 7px" onclick="deleteVoucherUI(${v.id}, '${type}', '${escHtml(title).replace(/'/g, "\\'")}')">Xóa</button>
           </td>
         </tr>`).join('') || '<tr><td colspan="8" style="text-align:center">Không có chứng từ nào trong khoảng lọc này.</td></tr>'}
       </tbody>
@@ -1010,16 +1182,27 @@ async function runCalcCost() {
 }
 
 let lastReportExport = null;
+let cachedNxtRows = [];
 async function openNXTReport() {
-  const whOpts = `<option value="">-- Tất cả kho --</option>` + state.master.warehouses.map((w) => `<option value="${w.id}" ${w.id == state.activeWarehouseId ? 'selected' : ''}>${w.name}</option>`).join('');
+  const whOpts = `<option value="">-- Tất cả kho --</option>` + state.master.warehouses.map((w) => `<option value="${w.id}" ${w.id == state.activeWarehouseId ? 'selected' : ''}>${escHtml(w.name)}</option>`).join('');
   openModal('Báo cáo Tổng hợp Nhập - Xuất - Tồn', `
     <div class="filter-bar">
       <div class="form-group"><label>Từ ngày</label><input type="date" id="rFrom" value="${firstDayOfMonthISO()}" /></div>
       <div class="form-group"><label>Đến ngày</label><input type="date" id="rTo" value="${todayISO()}" /></div>
-      <div class="form-group"><label>Kho</label><select id="rWh">${whOpts}</select></div>
+      <div class="form-group"><label>Kho</label><select id="rWh" onchange="loadNXTData()">${whOpts}</select></div>
       <button class="btn btn-primary" onclick="loadNXTData()">Xem báo cáo</button>
       <button class="btn btn-success" onclick="exportLastReport()">📥 Xuất Excel</button>
       <button class="btn btn-secondary" onclick="printCurrentTable('BÁO CÁO TỔNG HỢP NHẬP - XUẤT - TỒN', 'nxtTableWrap')">🖨️ In A4</button>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:-4px 0 8px">
+      <button type="button" class="btn-mini" onclick="applyDatePreset('rFrom','rTo','TODAY', loadNXTData)">Hôm nay</button>
+      <button type="button" class="btn-mini" onclick="applyDatePreset('rFrom','rTo','THIS_MONTH', loadNXTData)">Tháng này</button>
+      <button type="button" class="btn-mini" onclick="applyDatePreset('rFrom','rTo','LAST_MONTH', loadNXTData)">Tháng trước</button>
+      <button type="button" class="btn-mini" onclick="applyDatePreset('rFrom','rTo','THIS_YEAR', loadNXTData)">Cả năm nay</button>
+      <input id="rSearch" style="flex:1;min-width:180px;padding:4px 8px;font-size:12.5px" placeholder="Lọc nhanh vật tư (VD: pvc90)..." oninput="renderNXTTable()" />
+      <label style="display:flex;align-items:center;gap:5px;font-size:12.5px;cursor:pointer;white-space:nowrap">
+        <input type="checkbox" id="rOnlyActive" onchange="renderNXTTable()" /> Chỉ hiện mã có phát sinh / còn tồn
+      </label>
     </div>
     <div id="nxtTableWrap"></div>
   `, `<button class="btn btn-secondary" onclick="closeModal()">Đóng</button>`);
@@ -1027,12 +1210,31 @@ async function openNXTReport() {
 }
 
 async function loadNXTData() {
-  const rows = await callApi(window.api.reportNXT({
+  cachedNxtRows = await callApi(window.api.reportNXT({
     from_date: document.getElementById('rFrom').value,
     to_date: document.getElementById('rTo').value,
     warehouse_id: document.getElementById('rWh').value ? Number(document.getElementById('rWh').value) : null
   }));
+  renderNXTTable();
+}
+
+function renderNXTTable() {
+  const kw = document.getElementById('rSearch')?.value?.trim() || '';
+  const onlyActive = !!document.getElementById('rOnlyActive')?.checked;
+  let rows = cachedNxtRows || [];
+  if (onlyActive) {
+    rows = rows.filter((r) => Number(r.open_qty) !== 0 || Number(r.in_qty) !== 0 || Number(r.out_qty) !== 0 || Number(r.close_qty) !== 0);
+  }
+  if (kw) {
+    rows = searchProductsSmart(rows, kw);
+  }
   const canCost = state.user?.can_view_cost;
+  const sumOpen = rows.reduce((s, r) => s + Number(r.open_qty || 0), 0);
+  const sumIn = rows.reduce((s, r) => s + Number(r.in_qty || 0), 0);
+  const sumOut = rows.reduce((s, r) => s + Number(r.out_qty || 0), 0);
+  const sumClose = rows.reduce((s, r) => s + Number(r.close_qty || 0), 0);
+  const sumAmt = rows.reduce((s, r) => s + Number(r.close_amt || 0), 0);
+
   lastReportExport = {
     title: 'Bao_cao_Nhap_Xuat_Ton',
     columns: [
@@ -1050,8 +1252,18 @@ async function loadNXTData() {
     <table class="data-table doc-table">
       <thead><tr><th>Mã</th><th>Tên vật tư</th><th>ĐVT</th><th class="num">Tồn đầu</th><th class="num">Nhập</th><th class="num">Xuất</th><th class="num">Tồn cuối</th>${canCost ? '<th class="num">Giá trị cuối</th>' : ''}</tr></thead>
       <tbody>
-        ${rows.map((r) => `<tr><td>${r.code}</td><td>${r.name}</td><td>${r.unit_name}</td><td class="num">${fmtNum(r.open_qty)}</td><td class="num">${fmtNum(r.in_qty)}</td><td class="num">${fmtNum(r.out_qty)}</td><td class="num"><b>${fmtNum(r.close_qty)}</b></td>${canCost ? `<td class="num">${fmtMoney(r.close_amt)}</td>` : ''}</tr>`).join('')}
+        ${rows.map((r) => `<tr><td>${escHtml(r.code)}</td><td>${escHtml(r.name)}</td><td>${escHtml(r.unit_name)}</td><td class="num">${fmtNum(r.open_qty)}</td><td class="num">${fmtNum(r.in_qty)}</td><td class="num">${fmtNum(r.out_qty)}</td><td class="num"><b style="${Number(r.close_qty) < 0 ? 'color:#dc2626' : ''}">${fmtNum(r.close_qty)}</b></td>${canCost ? `<td class="num">${fmtMoney(r.close_amt)}</td>` : ''}</tr>`).join('') || `<tr><td colspan="${canCost ? 8 : 7}" style="text-align:center;color:#64748b">Không có vật tư nào phù hợp bộ lọc.</td></tr>`}
       </tbody>
+      <tfoot>
+        <tr style="background:#f1f5f9;font-weight:700">
+          <td colspan="3">TỔNG CỘNG (${rows.length} vật tư)</td>
+          <td class="num">${fmtNum(sumOpen)}</td>
+          <td class="num">${fmtNum(sumIn)}</td>
+          <td class="num">${fmtNum(sumOut)}</td>
+          <td class="num">${fmtNum(sumClose)}</td>
+          ${canCost ? `<td class="num">${fmtMoney(sumAmt)}</td>` : ''}
+        </tr>
+      </tfoot>
     </table>
   `;
 }
@@ -1102,15 +1314,45 @@ async function loadStockCardData() {
   `;
 }
 
+let lastLowStockItems = [];
 async function openMinMaxReport(mode) {
   const all = await callApi(window.api.reportNXT({ from_date: firstDayOfMonthISO(), to_date: todayISO(), warehouse_id: state.activeWarehouseId || null }));
   const filtered = mode === 'UNDER' ? all.filter((r) => r.min_stock > 0 && r.close_qty < r.min_stock) : all.filter((r) => r.max_stock > 0 && r.close_qty > r.max_stock);
+  if (mode === 'UNDER') lastLowStockItems = filtered;
   openModal(mode === 'UNDER' ? 'Cảnh báo Hàng tồn dưới SL tối thiểu' : 'Cảnh báo Hàng tồn vượt SL tối đa', `
     <table class="data-table">
-      <thead><tr><th>Mã</th><th>Tên vật tư</th><th>ĐVT</th><th class="num">Tồn hiện tại</th><th class="num">Tối thiểu</th><th class="num">Tối đa</th></tr></thead>
-      <tbody>${filtered.map((r) => `<tr><td>${r.code}</td><td>${r.name}</td><td>${r.unit_name}</td><td class="num" style="color:#dc2626;font-weight:700">${fmtNum(r.close_qty)}</td><td class="num">${fmtNum(r.min_stock)}</td><td class="num">${fmtNum(r.max_stock)}</td></tr>`).join('') || '<tr><td colspan="6" style="text-align:center">Không có mặt hàng nào vượt ngưỡng.</td></tr>'}</tbody>
+      <thead><tr><th>Mã</th><th>Tên vật tư</th><th>ĐVT</th><th class="num">Tồn hiện tại</th><th class="num">Tối thiểu</th><th class="num">Tối đa</th>${mode === 'UNDER' ? '<th class="num">Gợi ý nhập thêm</th>' : ''}</tr></thead>
+      <tbody>${filtered.map((r) => {
+        const target = r.max_stock > 0 ? r.max_stock : Math.max(r.min_stock * 2, r.min_stock);
+        const suggest = Math.max(1, Math.ceil(target - Number(r.close_qty || 0)));
+        return `<tr><td><b>${escHtml(r.code)}</b></td><td>${escHtml(r.name)}</td><td>${escHtml(r.unit_name)}</td><td class="num" style="color:#dc2626;font-weight:700">${fmtNum(r.close_qty)}</td><td class="num">${fmtNum(r.min_stock)}</td><td class="num">${fmtNum(r.max_stock)}</td>${mode === 'UNDER' ? `<td class="num" style="color:#0369a1;font-weight:700">+${fmtNum(suggest)}</td>` : ''}</tr>`;
+      }).join('') || `<tr><td colspan="${mode === 'UNDER' ? 7 : 6}" style="text-align:center">Không có mặt hàng nào vượt ngưỡng.</td></tr>`}</tbody>
     </table>
-  `, `<button class="btn btn-secondary" onclick="closeModal()">Đóng</button>`);
+  `, `
+    ${mode === 'UNDER' && filtered.length > 0 ? `<button class="btn btn-success" onclick="createPurchaseFromLowStock()">⚡ Lập Phiếu Mua hàng (${filtered.length} mã thiếu)</button>` : ''}
+    <button class="btn btn-secondary" onclick="closeModal()">Đóng</button>
+  `);
+}
+
+function createPurchaseFromLowStock() {
+  if (!lastLowStockItems.length) return;
+  const items = [];
+  for (const r of lastLowStockItems) {
+    const p = state.master.products.find((x) => x.code === r.code);
+    if (!p) continue;
+    const target = r.max_stock > 0 ? r.max_stock : Math.max(r.min_stock * 2, r.min_stock);
+    const suggest = Math.max(1, Math.ceil(target - Number(r.close_qty || 0)));
+    items.push({
+      product_id: p.id, to_product_id: p.id, unit_id: p.base_unit_id, conversion_rate: 1,
+      qty_input: suggest, to_qty_base: suggest, unit_price: p.default_import_price || 0, location_id: '', _touched: true
+    });
+  }
+  pushModalBack(() => openMinMaxReport('UNDER'));
+  openVoucherModal('MH', {
+    warehouse_id: state.activeWarehouseId || state.master.warehouses[0]?.id,
+    note: `Đề nghị mua bổ sung ${items.length} vật tư dưới mức tồn tối thiểu (${todayISO()})`,
+    items
+  });
 }
 
 async function openMultiUnitReport() {
@@ -1223,10 +1465,9 @@ async function submitProduct(editId = null) {
   }));
   state.masterDirty = true;
   await refreshGlobalState(true);
-  closeModal();
   showToast(editId ? 'Đã cập nhật hàng hóa!' : 'Đã lưu hàng hóa mới!');
-  if (editId) openProductsList();
-  else switchModule(state.currentModule);
+  await switchModule(state.currentModule);
+  closeModal();
 }
 
 let lastProdListQuery = '';
@@ -1257,7 +1498,7 @@ function openProductsList() {
       <select id="plGroupSelect" style="min-width:200px" onchange="selectProdListGroup(this.value)">${grpOpts}</select>
       <button type="button" class="btn btn-primary" onclick="runProdListSearchNow()">🔍 Tìm</button>
       ${ungroupedCount > 0 ? `<button type="button" class="btn btn-secondary" title="Tự động xếp nhóm cho các vật tư chưa có nhóm" onclick="runAutoCategorizeProducts()">🪄 Tự phân nhóm (${ungroupedCount})</button>` : ''}
-      <button type="button" class="btn btn-success" onclick="openProductModal()">+ Thêm mới</button>
+      <button type="button" class="btn btn-success" onclick="pushModalBack(() => openProductsList());openProductModal()">+ Thêm mới</button>
     </div>
     <div id="plGroupPills" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">${pillsHtml}</div>
     <div id="plSuggestBox" style="display:none;margin-bottom:8px;padding:8px 10px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px"></div>
@@ -1342,7 +1583,7 @@ function runProdListSearchNow() {
           <td class="num">${fmtNum(p.default_import_price)}</td>
           <td class="num"><b style="${Number(p.current_stock) < 0 ? 'color:#dc2626' : ''}">${fmtNum(p.current_stock)}</b></td>
           <td style="white-space:nowrap">
-            <button class="btn btn-primary" style="padding:3px 8px;font-size:12px" onclick="openProductModal(${p.id})">Sửa</button>
+            <button class="btn btn-primary" style="padding:3px 8px;font-size:12px" onclick="pushModalBack(() => openProductsList());openProductModal(${p.id})">Sửa</button>
             <button class="btn btn-danger" style="padding:3px 8px;font-size:12px;margin-left:4px" onclick="deleteProductUI(${p.id}, '${escHtml(p.code).replace(/'/g, "\\'")}', '${escHtml(p.name).replace(/'/g, "\\'")}')">Xóa</button>
           </td>
         </tr>`).join('') || '<tr><td colspan="7" style="text-align:center;color:#64748b">Không có vật tư nào phù hợp.</td></tr>'}</tbody>
@@ -1352,7 +1593,7 @@ function runProdListSearchNow() {
 
 const filterProdListTable = debounce(() => runProdListSearchNow(), 120);
 
-function openPartnerModal(type, editId = null, returnToList = false) {
+function openPartnerModal(type, editId = null) {
   const existing = editId ? state.master.partners.find((p) => p.id === editId) : null;
   const label = type === 'NCC' ? 'Nhà cung cấp' : 'Bộ phận / Đội thi công';
   openModal(existing ? `Sửa ${label} — ${existing.code}` : `Thêm ${label}`, `
@@ -1362,10 +1603,10 @@ function openPartnerModal(type, editId = null, returnToList = false) {
       <div class="form-group"><label>Điện thoại</label><input id="ptPhone" value="${escHtml(existing?.phone || '')}" /></div>
       <div class="form-group"><label>Địa chỉ</label><input id="ptAddr" value="${escHtml(existing?.address || '')}" /></div>
     </div>
-  `, `<button class="btn btn-secondary" onclick="${returnToList ? `openPartnersList('${type}')` : 'closeModal()'}">Hủy</button><button class="btn btn-success" onclick="submitPartner('${type}', ${editId || 'null'}, ${returnToList ? 'true' : 'false'})">Lưu</button>`);
+  `, `<button class="btn btn-secondary" onclick="closeModal()">Hủy</button><button class="btn btn-success" onclick="submitPartner('${type}', ${editId || 'null'})">Lưu</button>`);
 }
 
-async function submitPartner(type, editId = null, returnToList = false) {
+async function submitPartner(type, editId = null) {
   const existing = editId ? state.master.partners.find((p) => p.id === editId) : null;
   await callApi(window.api.savePartner({
     id: editId || undefined,
@@ -1379,10 +1620,9 @@ async function submitPartner(type, editId = null, returnToList = false) {
   }));
   state.masterDirty = true;
   await refreshGlobalState(true);
-  closeModal();
   showToast(editId ? 'Đã cập nhật thông tin!' : 'Đã lưu thành công!');
-  if (returnToList || editId) openPartnersList(type);
-  else switchModule(state.currentModule);
+  await switchModule(state.currentModule);
+  closeModal();
 }
 
 async function deletePartnerById(id, type, code, name) {
@@ -1401,7 +1641,7 @@ function openPartnersList(type) {
   const label = type === 'NCC' ? 'Nhà cung cấp' : 'Bộ phận / Đội thi công';
   openModal(`Bảng kê ${label}`, `
     <div style="margin-bottom:10px;display:flex;justify-content:flex-end">
-      <button class="btn btn-success" onclick="openPartnerModal('${type}', null, true)">+ Thêm ${label}</button>
+      <button class="btn btn-success" onclick="pushModalBack(() => openPartnersList('${type}'));openPartnerModal('${type}')">+ Thêm ${label}</button>
     </div>
     <table class="data-table">
       <thead><tr><th>Mã</th><th>Tên</th><th>Điện thoại</th><th>Địa chỉ</th><th style="width:130px">Thao tác</th></tr></thead>
@@ -1412,7 +1652,7 @@ function openPartnersList(type) {
           <td>${escHtml(p.phone || '')}</td>
           <td>${escHtml(p.address || '')}</td>
           <td style="white-space:nowrap">
-            <button class="btn btn-primary" style="padding:3px 9px;font-size:12px" onclick="openPartnerModal('${type}', ${p.id}, true)">Sửa</button>
+            <button class="btn btn-primary" style="padding:3px 9px;font-size:12px" onclick="pushModalBack(() => openPartnersList('${type}'));openPartnerModal('${type}', ${p.id})">Sửa</button>
             <button class="btn btn-danger" style="padding:3px 9px;font-size:12px;margin-left:4px" onclick="deletePartnerById(${p.id}, '${type}', '${escHtml(p.code).replace(/'/g, "\'")}', '${escHtml(p.name).replace(/'/g, "\'")}')">Xóa</button>
           </td>
         </tr>`).join('') || '<tr><td colspan="5" style="text-align:center">Chưa có dữ liệu.</td></tr>'}</tbody>
@@ -1465,10 +1705,9 @@ async function submitLocation(editId = null) {
   }));
   state.masterDirty = true;
   await refreshGlobalState(true);
-  closeModal();
   showToast(editId ? 'Đã cập nhật vị trí kho!' : 'Đã thêm vị trí kho!');
-  if (editId) openLocationsList();
-  else switchModule(state.currentModule);
+  await switchModule(state.currentModule);
+  closeModal();
 }
 
 async function deleteLocationById(id, code, name) {
@@ -1484,7 +1723,7 @@ async function deleteLocationById(id, code, name) {
 function openLocationsList() {
   openModal('Danh mục Vị trí kho', `
     <div style="margin-bottom:10px;display:flex;justify-content:flex-end">
-      <button class="btn btn-success" onclick="openLocationModal()">+ Thêm Vị trí kho</button>
+      <button class="btn btn-success" onclick="pushModalBack(() => openLocationsList());openLocationModal()">+ Thêm Vị trí kho</button>
     </div>
     <table class="data-table">
       <thead><tr><th>Kho</th><th>Mã vị trí</th><th>Tên vị trí</th><th style="width:130px">Thao tác</th></tr></thead>
@@ -1494,7 +1733,7 @@ function openLocationsList() {
           <td><b>${escHtml(l.code)}</b></td>
           <td>${escHtml(l.name)}</td>
           <td style="white-space:nowrap">
-            <button class="btn btn-primary" style="padding:3px 9px;font-size:12px" onclick="openLocationModal(${l.id})">Sửa</button>
+            <button class="btn btn-primary" style="padding:3px 9px;font-size:12px" onclick="pushModalBack(() => openLocationsList());openLocationModal(${l.id})">Sửa</button>
             <button class="btn btn-danger" style="padding:3px 9px;font-size:12px;margin-left:4px" onclick="deleteLocationById(${l.id}, '${escHtml(l.code).replace(/'/g, "\\'")}', '${escHtml(l.name).replace(/'/g, "\\'")}')">Xóa</button>
           </td>
         </tr>`).join('') || '<tr><td colspan="4" style="text-align:center">Chưa có vị trí kho nào.</td></tr>'}</tbody>
@@ -1508,14 +1747,14 @@ function openUnitsList() {
       <td><b>${escHtml(u.code)}</b></td>
       <td>${escHtml(u.name)}</td>
       <td style="white-space:nowrap">
-        <button class="btn btn-primary" style="padding:3px 9px;font-size:12px" onclick="openUnitOrGroupModal('unit', ${u.id})">Sửa</button>
+        <button class="btn btn-primary" style="padding:3px 9px;font-size:12px" onclick="pushModalBack(() => openUnitsList());openUnitOrGroupModal('unit', ${u.id})">Sửa</button>
         <button class="btn btn-danger" style="padding:3px 9px;font-size:12px;margin-left:4px" onclick="deleteUnitById(${u.id}, '${escHtml(u.name).replace(/'/g, "\\'")}')">Xóa</button>
       </td>
     </tr>
   `).join('');
   openModal('Danh mục Đơn vị tính', `
     <div style="margin-bottom:10px;display:flex;justify-content:flex-end">
-      <button class="btn btn-success" onclick="openUnitOrGroupModal('unit')">+ Thêm Đơn vị tính</button>
+      <button class="btn btn-success" onclick="pushModalBack(() => openUnitsList());openUnitOrGroupModal('unit')">+ Thêm Đơn vị tính</button>
     </div>
     <table class="data-table">
       <thead><tr><th>Mã ĐVT</th><th>Tên đơn vị tính</th><th style="width:130px">Thao tác</th></tr></thead>
@@ -1550,10 +1789,9 @@ async function submitUnitOrGroup(kind, editId = null) {
   await callApi(kind === 'unit' ? window.api.saveUnit(payload) : window.api.saveGroup(payload));
   state.masterDirty = true;
   await refreshGlobalState(true);
-  closeModal();
   showToast('Đã lưu thành công!');
-  if (kind === 'unit' && editId) openUnitsList();
-  else switchModule(state.currentModule);
+  await switchModule(state.currentModule);
+  closeModal();
 }
 
 function openRenameCodeModal() {
@@ -1572,6 +1810,41 @@ async function submitRename() {
 }
 
 // ===== HỆ THỐNG & GITHUB SYNC =====
+function openCompanyInfoOnlyModal() {
+  const c = state.company || {};
+  openModal('Thông tin Công ty / Đơn vị', `
+    <div class="form-grid-2">
+      <div class="form-group" style="grid-column:span 2"><label>Tên công ty / Đơn vị</label><input id="coOnlyName" value="${escHtml(c.name || '')}" /></div>
+      <div class="form-group"><label>Điện thoại</label><input id="coOnlyPhone" value="${escHtml(c.phone || '')}" /></div>
+      <div class="form-group"><label>Mã số thuế</label><input id="coOnlyTax" value="${escHtml(c.tax_code || '')}" /></div>
+      <div class="form-group" style="grid-column:span 2"><label>Địa chỉ</label><input id="coOnlyAddr" value="${escHtml(c.address || '')}" /></div>
+      <div class="form-group"><label>Giám đốc</label><input id="coOnlyDir" value="${escHtml(c.director || '')}" /></div>
+      <div class="form-group"><label>Kế toán trưởng</label><input id="coOnlyAcc" value="${escHtml(c.chief_accountant || '')}" /></div>
+      <div class="form-group"><label>Thủ kho</label><input id="coOnlyStore" value="${escHtml(c.storekeeper || '')}" /></div>
+    </div>
+  `, `<button class="btn btn-secondary" onclick="closeModal()">Hủy</button><button class="btn btn-success" onclick="submitCompanyInfoOnly()">Lưu thông tin</button>`);
+}
+
+async function submitCompanyInfoOnly() {
+  const c = state.company || {};
+  await callApi(window.api.updateCompanyInfo({
+    name: document.getElementById('coOnlyName').value.trim(),
+    phone: document.getElementById('coOnlyPhone').value.trim(),
+    address: document.getElementById('coOnlyAddr').value.trim(),
+    tax_code: document.getElementById('coOnlyTax').value.trim(),
+    director: document.getElementById('coOnlyDir').value.trim(),
+    chief_accountant: document.getElementById('coOnlyAcc').value.trim(),
+    storekeeper: document.getElementById('coOnlyStore').value.trim(),
+    lock_date: c.lock_date || '',
+    default_print_template: c.default_print_template || 'A4_FULL',
+    auto_backup_local: c.auto_backup_local ?? 1,
+    auto_backup_github: c.auto_backup_github ?? 0
+  }));
+  closeModal();
+  showToast('Đã cập nhật thông tin công ty!');
+  refreshGlobalState(true);
+}
+
 function openCompanyModal() {
   const c = state.company;
   const tpl = c.default_print_template || 'A4_FULL';
