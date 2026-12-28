@@ -4,11 +4,13 @@ const path = require('path');
 const fs = require('fs');
 const WarehouseDB = require('./database');
 const GitHubSyncService = require('./githubSync');
+const AiAssistantService = require('./aiService');
 const { exportTableToExcel, importProductsFromExcel } = require('./excelService');
 
 let mainWindow;
 let db;
 let githubSync;
+let aiService;
 let activeSessionUser = null;
 
 const dataDir = path.join(app.getPath('userData'), 'data');
@@ -16,6 +18,7 @@ const dbPath = path.join(dataDir, 'kho_data.db');
 const localBackupDir = path.join(dataDir, 'backups');
 const safeVaultDir = path.join(dataDir, 'safe_vault');
 const githubConfigPath = path.join(dataDir, 'github_sync.json');
+const aiConfigPath = path.join(dataDir, 'ai_config.json');
 
 function initServices() {
   fs.mkdirSync(dataDir, { recursive: true });
@@ -23,6 +26,7 @@ function initServices() {
   fs.mkdirSync(safeVaultDir, { recursive: true });
   db = new WarehouseDB(dbPath);
   githubSync = new GitHubSyncService(githubConfigPath, safeStorage);
+  aiService = new AiAssistantService(aiConfigPath, safeStorage);
 }
 
 function sendUpdateStatus(payload) {
@@ -347,6 +351,24 @@ function registerIpcHandlers() {
     });
     if (canceled || !filePaths.length) return null;
     return importProductsFromExcel(filePaths[0], db, 'admin');
+  });
+
+  // Trợ lý Kho AI (Gemini API)
+  safeHandle('ai:loadConfig', () => aiService.loadConfig());
+  safeHandle('ai:saveConfig', (cfg) => aiService.saveConfig(cfg));
+  safeHandle('ai:testConnection', (cfg) => aiService.testConnection(cfg));
+  safeHandle('ai:ask', ({ warehouseId, question }) => aiService.askWarehouseQuestion(db, warehouseId || null, question));
+  safeHandle('ai:parseVoucher', ({ warehouseId, voucherType, textInput, imagePath }) =>
+    aiService.parseVoucherFromInput(db, warehouseId || null, { voucherType, textInput, imagePath })
+  );
+  safeHandle('ai:pickImage', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: 'Chọn ảnh chụp hóa đơn / phiếu giao hàng',
+      filters: [{ name: 'Ảnh (JPG, PNG, WEBP)', extensions: ['jpg', 'jpeg', 'png', 'webp'] }],
+      properties: ['openFile']
+    });
+    if (canceled || !filePaths.length) return null;
+    return { filePath: filePaths[0], fileName: path.basename(filePaths[0]) };
   });
 
   safeHandle('app:printCurrent', async (options = {}) => {

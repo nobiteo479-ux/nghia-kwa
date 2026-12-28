@@ -1,0 +1,271 @@
+const fs = require('fs');
+const path = require('path');
+
+const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+
+class AiAssistantService {
+  constructor(configPath, safeStorage) {
+    this.configPath = configPath;
+    this.safeStorage = safeStorage;
+  }
+
+  loadConfig() {
+    if (!fs.existsSync(this.configPath)) {
+      return { apiKey: '', model: 'gemini-2.5-flash' };
+    }
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.configPath, 'utf8'));
+      let apiKey = '';
+      if (raw.apiKeyEncrypted && this.safeStorage && this.safeStorage.isEncryptionAvailable()) {
+        try {
+          apiKey = this.safeStorage.decryptString(Buffer.from(raw.apiKeyEncrypted, 'base64'));
+        } catch {
+          apiKey = '';
+        }
+      } else if (raw.apiKeyPlain) {
+        apiKey = raw.apiKeyPlain;
+      }
+      return {
+        apiKey,
+        model: raw.model || 'gemini-2.5-flash'
+      };
+    } catch {
+      return { apiKey: '', model: 'gemini-2.5-flash' };
+    }
+  }
+
+  saveConfig({ apiKey, model = 'gemini-2.5-flash' }) {
+    fs.mkdirSync(path.dirname(this.configPath), { recursive: true });
+    const data = { model: (model || 'gemini-2.5-flash').trim() };
+    const cleanKey = String(apiKey || '').trim();
+    if (cleanKey) {
+      if (this.safeStorage && this.safeStorage.isEncryptionAvailable()) {
+        data.apiKeyEncrypted = this.safeStorage.encryptString(cleanKey).toString('base64');
+      } else {
+        data.apiKeyPlain = cleanKey;
+      }
+    }
+    fs.writeFileSync(this.configPath, JSON.stringify(data, null, 2), 'utf8');
+    return true;
+  }
+
+  async _callGemini({ apiKey, model, systemInstruction, parts, jsonMode = false }) {
+    const key = String(apiKey || '').trim();
+    if (!key) throw new Error('Chưa nhập Gemini API Key! Hãy vào tab ⚙️ Cài đặt AI để dán API Key miễn phí từ Google AI Studio.');
+
+    const candidates = [model || 'gemini-2.5-flash', 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(
+      (v, i, arr) => v && arr.indexOf(v) === i
+    );
+
+    let lastErr = null;
+    for (const m of candidates) {
+      const url = `${GEMINI_API_BASE}/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`;
+      const body = {
+        contents: [{ role: 'user', parts }],
+        generationConfig: {
+          temperature: jsonMode ? 0.1 : 0.35,
+          ...(jsonMode ? { responseMimeType: 'application/json' } : {})
+        }
+      };
+      if (systemInstruction) {
+        body.systemInstruction = { parts: [{ text: systemInstruction }] };
+      }
+
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+
+      if (res.ok) {
+        const json = await res.json();
+        const text = json?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+        if (!text) throw new Error('AI không trả về nội dung. Vui lòng thử lại.');
+        return { text, modelUsed: m };
+      }
+
+      const errText = await res.text();
+      lastErr = new Error(`Gemini API lỗi (${res.status}): ${errText.slice(0, 300)}`);
+      // Chỉ thử model dự phòng nếu 404 (model không tồn tại); lỗi key sai (400/401/403) dừng ngay
+      if (res.status !== 404) break;
+    }
+    throw lastErr || new Error('Không thể kết nối Gemini API.');
+  }
+
+  async testConnection(cfgInput) {
+    const cfg = cfgInput && cfgInput.apiKey ? cfgInput : this.loadConfig();
+    const { text, modelUsed } = await this._callGemini({
+      apiKey: cfg.apiKey,
+      model: cfg.model,
+      parts: [{ text: 'Trả lời ngắn gọn đúng 1 câu tiếng Việt: Kết nối Trợ lý Kho NGHIA KWA thành công!' }]
+    });
+    return { ok: true, modelUsed, reply: text.trim() };
+  }
+
+  _buildWarehouseContext(warehouseDB, activeWarehouseId, question = '') {
+    const company = warehouseDB.getCompanyInfo();
+    const master = warehouseDB.getMasterData(activeWarehouseId || null);
+    const year = new Date().getFullYear();
+    const dash = warehouseDB.getDashboardSummary(year, activeWarehouseId || null);
+    const today = new Date().toISOString().slice(0, 10);
+    const firstDayMonth = `${today.slice(0, 7)}-01`;
+    const nxtMonth = warehouseDB.getNXTReport({ from_date: firstDayMonth, to_date: today, warehouse_id: activeWarehouseId || null });
+    const recentVouchers = warehouseDB.listVouchers({ warehouse_id: activeWarehouseId || null }).slice(0, 25);
+
+    const lowStock = nxtMonth.filter((r) => Number(r.min_stock) > 0 && Number(r.close_qty) < Number(r.min_stock)).slice(0, 25);
+    const overStock = nxtMonth.filter((r) => Number(r.max_stock) > 0 && Number(r.close_qty) > Number(r.max_stock)).slice(0, 20);
+    const activeItems = nxtMonth.filter((r) => Number(r.in_qty) !== 0 || Number(r.out_qty) !== 0 || Number(r.close_qty) !== 0);
+    const slowMoving = nxtMonth
+      .filter((r) => Number(r.close_qty) > 0 && Number(r.out_qty) === 0)
+      .sort((a, b) => Number(b.close_amt || 0) - Number(a.close_amt || 0))
+      .slice(0, 20);
+
+    // Tìm thêm vật tư có tên/mã liên quan trực tiếp đến câu hỏi
+    const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
+    const qTokens = norm(question).replace(/([a-z])(\d)/g, '$1 $2').split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
+    const matchedProducts = qTokens.length
+      ? master.products.filter((p) => {
+          const hay = norm(`${p.code} ${p.name} ${p.group_name || ''}`);
+          return qTokens.some((t) => hay.includes(t));
+        }).slice(0, 35)
+      : [];
+
+    const activeWh = master.warehouses.find((w) => w.id === activeWarehouseId);
+
+    return JSON.stringify({
+      ngay_hom_nay: today,
+      don_vi: company.name,
+      kho_dang_xem: activeWh ? `${activeWh.code} - ${activeWh.name}` : 'Tất cả các kho',
+      tong_quan: {
+        tong_so_ma_vat_tu: dash.kpi.total_products,
+        tong_gia_tri_ton_kho_vnd: dash.kpi.total_inventory_value,
+        so_ma_duoi_muc_toi_thieu: dash.kpi.low_stock_count,
+        nhap_xuat_theo_thang: dash.monthly
+      },
+      vat_tu_duoi_toi_thieu: lowStock.map((r) => ({ ma: r.code, ten: r.name, dvt: r.unit_name, ton: r.close_qty, min: r.min_stock, max: r.max_stock })),
+      vat_tu_vuot_toi_da: overStock.map((r) => ({ ma: r.code, ten: r.name, dvt: r.unit_name, ton: r.close_qty, max: r.max_stock })),
+      phat_sinh_thang_nay: activeItems.slice(0, 40).map((r) => ({ ma: r.code, ten: r.name, dvt: r.unit_name, ton_dau: r.open_qty, nhap: r.in_qty, xuat: r.out_qty, ton_cuoi: r.close_qty, gia_tri_ton: r.close_amt })),
+      vat_tu_ton_khong_xuat_thang_nay: slowMoving.map((r) => ({ ma: r.code, ten: r.name, dvt: r.unit_name, ton: r.close_qty, gia_tri: r.close_amt })),
+      chung_tu_gan_day: recentVouchers.map((v) => ({ so_phieu: v.voucher_no, loai: v.voucher_type, ngay: v.voucher_date, doi_tuong: v.partner_name || '', dien_giai: v.note || '', tong_tien: v.total_amount })),
+      vat_tu_khop_tu_khoa_cau_hoi: matchedProducts.map((p) => ({ ma: p.code, ten: p.name, nhom: p.group_name || '', dvt: p.base_unit_name, gia_nhap: p.default_import_price, ton_hien_tai: p.current_stock }))
+    });
+  }
+
+  async askWarehouseQuestion(warehouseDB, activeWarehouseId, question) {
+    const cfg = this.loadConfig();
+    const ctx = this._buildWarehouseContext(warehouseDB, activeWarehouseId, question);
+    const systemInstruction = [
+      'Bạn là Quản gia Mimi — chú mèo thủ kho thông minh mặc vest, Trợ lý Kho AI của phần mềm NGHIA KWA (chuyên quản lý kho vật tư cấp nước). Xưng em hoặc Quản gia Mimi một cách thân thiện, lễ phép, chuyên nghiệp.',
+      'Trả lời hoàn toàn bằng tiếng Việt rõ ràng, súc tích, thực tế cho thủ kho và quản lý.',
+      'CHỈ sử dụng con số từ dữ liệu kho JSON được cung cấp; không bịa đặt số liệu. Nếu kho chưa có phát sinh, nói rõ là chưa có.',
+      'Định dạng số tiền kiểu Việt Nam (VD: 1.250.000 đ) và trình bày gạch đầu dòng gọn gàng.'
+    ].join('\n');
+
+    const { text, modelUsed } = await this._callGemini({
+      apiKey: cfg.apiKey,
+      model: cfg.model,
+      systemInstruction,
+      parts: [
+        { text: `DỮ LIỆU KHO THỰC TẾ:\n${ctx}\n\nCÂU HỎI CỦA NGƯỜI DÙNG:\n${question}` }
+      ]
+    });
+    return { answer: text.trim(), modelUsed };
+  }
+
+  async parseVoucherFromInput(warehouseDB, activeWarehouseId, { voucherType = 'PX', textInput = '', imagePath = '' }) {
+    const cfg = this.loadConfig();
+    const master = warehouseDB.getMasterData(activeWarehouseId || null);
+
+    // Gửi danh mục vật tư ngắn gọn để AI ghép chuẩn mã VT-...
+    const catalogLines = master.products
+      .map((p) => `${p.code} | ${p.name} | ${p.base_unit_name || ''} | ${p.default_import_price || 0}`)
+      .join('\n');
+    const partnerLines = master.partners
+      .map((p) => `${p.code} | [${p.type}] ${p.name}`)
+      .join('\n');
+
+    const systemInstruction = [
+      'Bạn là công cụ trích xuất chứng từ kho thông minh cho phần mềm NGHIA KWA.',
+      'Nhiệm vụ: đọc tin nhắn Zalo hoặc ảnh phiếu giao hàng / hóa đơn giấy, sau đó ghép từng dòng vật tư vào đúng MÃ HÀNG (product_code) trong DANH MỤC KHO.',
+      'Trả về DUY NHẤT JSON hợp lệ theo schema sau:',
+      '{',
+      '  "voucher_type": "PX" | "PN" | "MH",',
+      '  "partner_code": "mã đối tượng khớp trong danh sách hoặc chuỗi rỗng",',
+      '  "note": "diễn giải ngắn gọn (công trình / lý do / số hóa đơn)",',
+      '  "items": [',
+      '    { "product_code": "mã VT-... khớp nhất hoặc rỗng nếu không tìm thấy", "raw_name": "tên gốc người dùng ghi", "qty": số_lượng_dương, "unit_price": đơn_giá_nếu_có_hoặc_0 }',
+      '  ]',
+      '}',
+      'Lưu ý: ưu tiên ghép đúng quy cách kích thước (VD: PVC 90 khác PE 90, Coude khác Ống). Không tự bịa mã không có trong danh mục.'
+    ].join('\n');
+
+    const parts = [
+      {
+        text: `LOẠI PHIẾU MẶC ĐỊNH: ${voucherType}\n\nDANH SÁCH ĐỐI TƯỢNG (Mã | Tên):\n${partnerLines || '(Trống)'}\n\nDANH MỤC VẬT TƯ (Mã | Tên | ĐVT | Giá nhập):\n${catalogLines}\n\nNỘI DUNG TIN NHẮN / GHI CHÚ:\n${textInput || '(Xem trong ảnh đính kèm)'}`
+      }
+    ];
+
+    if (imagePath && fs.existsSync(imagePath)) {
+      const ext = path.extname(imagePath).toLowerCase();
+      const mimeMap = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' };
+      const mimeType = mimeMap[ext] || 'image/jpeg';
+      const b64 = fs.readFileSync(imagePath).toString('base64');
+      parts.push({ inlineData: { mimeType, data: b64 } });
+    }
+
+    const { text, modelUsed } = await this._callGemini({
+      apiKey: cfg.apiKey,
+      model: cfg.model,
+      systemInstruction,
+      parts,
+      jsonMode: true
+    });
+
+    let parsed;
+    try {
+      const cleaned = text.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+      parsed = JSON.parse(cleaned);
+    } catch {
+      throw new Error('AI trả về định dạng chưa chuẩn JSON. Hãy thử mô tả rõ hơn hoặc chụp ảnh rõ nét hơn.');
+    }
+
+    const prodByCode = new Map(master.products.map((p) => [String(p.code).toUpperCase(), p]));
+    const partnerByCode = new Map(master.partners.map((p) => [String(p.code).toUpperCase(), p]));
+    const matchedPartner = parsed.partner_code ? partnerByCode.get(String(parsed.partner_code).toUpperCase()) : null;
+
+    const matched = [];
+    const unmatched = [];
+    for (const it of (parsed.items || [])) {
+      const qty = Number(it.qty || 0);
+      if (qty <= 0) continue;
+      const codeKey = String(it.product_code || '').trim().toUpperCase();
+      const prod = codeKey ? prodByCode.get(codeKey) : null;
+      if (prod) {
+        matched.push({
+          product_id: prod.id,
+          code: prod.code,
+          name: prod.name,
+          unit_id: prod.base_unit_id,
+          unit_name: prod.base_unit_name,
+          qty,
+          unit_price: Number(it.unit_price) > 0 ? Number(it.unit_price) : Number(prod.default_import_price || 0),
+          raw_name: it.raw_name || prod.name
+        });
+      } else {
+        unmatched.push({ raw_name: it.raw_name || '(Không rõ)', qty, unit_price: Number(it.unit_price || 0) });
+      }
+    }
+
+    return {
+      modelUsed,
+      voucher_type: ['PN', 'PX', 'MH'].includes(parsed.voucher_type) ? parsed.voucher_type : voucherType,
+      partner_id: matchedPartner ? matchedPartner.id : '',
+      partner_name: matchedPartner ? `${matchedPartner.code} - ${matchedPartner.name}` : '',
+      note: String(parsed.note || '').trim(),
+      matched,
+      unmatched
+    };
+  }
+}
+
+module.exports = AiAssistantService;

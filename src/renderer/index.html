@@ -125,6 +125,7 @@
           <button onclick="openVoucherModal('CM')">🔀 Chuyển mã</button>
           <button onclick="openNXTReport()">📊 Tổng hợp NXT (F5)</button>
           <button onclick="openQuickSearch()">🔍 Tìm nhanh vật tư (Ctrl+K)</button>
+          <button style="background:#ede9fe;border-color:#8b5cf6;color:#5b21b6;font-weight:700;display:inline-flex;align-items:center;gap:5px" onclick="openAiAssistantModal()"><img src="assets/mimi/mimi_idle.png" alt="Mimi" style="width:18px;height:18px;object-fit:contain;border-radius:50%"/> Quản gia Mimi (AI)</button>
           <button onclick="openBarcodePrintModal()">🏷️ In tem mã vạch</button>
           <button onclick="openUserGuideModal()">📖 Hướng dẫn</button>
           <button onclick="openAboutModal()">ℹ️ Thông tin</button>
@@ -181,6 +182,26 @@
 
   <!-- Vùng In ấn -->
   <div id="printArea" class="print-only"></div>
+
+
+  <!-- Trợ lý mèo Quản gia Mimi nổi góc màn hình -->
+  <div id="mimiWidget" class="mimi-widget hidden" title="Bấm để gọi Quản gia Mimi (AI) hoặc kéo để di chuyển">
+    <div id="mimiBubble" class="mimi-bubble hidden" onclick="openAiAssistantModal()"></div>
+    <div id="mimiActions" class="mimi-actions">
+      <button type="button" title="Gọi Quản gia Mimi (AI)" onclick="event.stopPropagation();openAiAssistantModal()">💬</button>
+      <button type="button" title="Liếm chân" onclick="event.stopPropagation();triggerMimiGesture('lick')">🐾</button>
+      <button type="button" title="Vuốt râu" onclick="event.stopPropagation();triggerMimiGesture('whisker')">😼</button>
+      <button type="button" title="Nằm lăn chơi bóng" onclick="event.stopPropagation();triggerMimiGesture('ball')">🧶</button>
+      <button type="button" title="Thu gọn / Mở lại" onclick="event.stopPropagation();toggleMimiMinimize()">−</button>
+    </div>
+    <div id="mimiSpriteWrap" class="mimi-sprite-wrap mimi-state-idle">
+      <span id="mimiFx" class="mimi-fx"></span>
+      <img id="mimiImg" src="assets/mimi/mimi_idle.png" alt="Quản gia Mimi" draggable="false" />
+    </div>
+    <div id="mimiNameTag" class="mimi-name-tag" onclick="openAiAssistantModal()">
+      <span class="mimi-dot"></span> Quản gia Mimi
+    </div>
+  </div>
 
   <!-- Toast thông báo -->
   <div id="toast" class="toast hidden"></div>

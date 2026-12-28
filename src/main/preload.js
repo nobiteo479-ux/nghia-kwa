@@ -76,5 +76,13 @@ contextBridge.exposeInMainWorld('api', {
   // Excel & In
   exportExcel: (payload) => ipcRenderer.invoke('excel:export', payload),
   importProductsExcel: () => ipcRenderer.invoke('excel:importProducts'),
-  printCurrent: (options) => ipcRenderer.invoke('app:printCurrent', options)
+  printCurrent: (options) => ipcRenderer.invoke('app:printCurrent', options),
+
+  // Trợ lý Kho AI (Gemini)
+  aiLoadConfig: () => ipcRenderer.invoke('ai:loadConfig'),
+  aiSaveConfig: (cfg) => ipcRenderer.invoke('ai:saveConfig', cfg),
+  aiTestConnection: (cfg) => ipcRenderer.invoke('ai:testConnection', cfg),
+  aiAsk: (payload) => ipcRenderer.invoke('ai:ask', payload),
+  aiParseVoucher: (payload) => ipcRenderer.invoke('ai:parseVoucher', payload),
+  aiPickImage: () => ipcRenderer.invoke('ai:pickImage')
 });

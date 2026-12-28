@@ -177,6 +177,7 @@ async function enterApp(user) {
   renderHeaderUserAndWarehouses();
   const ghCfg = await applyViewerSyncHeaderUI();
   await switchModule('home');
+  initMimiPet();
   if (ghCfg?.viewerOnly && ghCfg.owner && ghCfg.repo && ghCfg.token) {
     try {
       showToast('👁️ Chế độ Máy Quản lý: đang tải dữ liệu mới nhất từ GitHub...');
@@ -194,6 +195,7 @@ async function enterApp(user) {
 async function handleLogout() {
   await callApi(window.api.authLogout());
   state.user = null;
+  hideMimiPet();
   document.getElementById('appShell').classList.add('hidden');
   document.getElementById('authScreen').classList.remove('hidden');
   initAuthScreen();
@@ -301,6 +303,7 @@ function renderSystem(ws) {
             <button class="tile tile-green" onclick="openCompanyModal()">Thông tin Công ty & Mẫu in mặc định</button>
             <button class="tile tile-green" onclick="openCompanyModal()">Khóa sổ Chứng từ</button>
             <button class="tile tile-teal" onclick="openGitHubModal()">⚙️ Cấu hình Đồng bộ đám mây</button>
+            <button class="tile tile-blue" style="background:#7c3aed" onclick="openAiAssistantModal()">🐱 Quản gia Mimi (Trợ lý AI)</button>
           </div>
         </div>
       </div>
@@ -2395,4 +2398,463 @@ function openUserGuideModal() {
       </div>
     </div>
   `, `<button class="btn btn-primary" onclick="closeModal()">Đã hiểu!</button>`);
+}
+
+
+// ===== TRỢ LÝ KHO AI (GEMINI API) =====
+let aiCurrentTab = 'chat';
+let aiSelectedImage = null;
+let aiLastParsedVoucher = null;
+let aiChatHistory = [];
+
+async function openAiAssistantModal(tab = null) {
+  const cfg = await callApi(window.api.aiLoadConfig());
+  if (tab) aiCurrentTab = tab;
+  else if (!cfg.apiKey) aiCurrentTab = 'settings';
+
+  const tabBtn = (id, label) => `<button type="button" class="btn ${aiCurrentTab === id ? 'btn-primary' : 'btn-secondary'}" style="padding:6px 12px;font-size:13px" onclick="openAiAssistantModal('${id}')">${label}</button>`;
+
+  let contentHtml = '';
+  if (aiCurrentTab === 'chat') {
+    const historyHtml = aiChatHistory.length
+      ? aiChatHistory.map((m) => `
+          <div style="margin-bottom:10px;padding:9px 12px;border-radius:8px;${m.role === 'user' ? 'background:#eff6ff;border:1px solid #bfdbfe;margin-left:36px' : 'background:#f8fafc;border:1px solid #cbd5e1;margin-right:16px'}">
+            <div style="font-size:11.5px;font-weight:700;color:${m.role === 'user' ? '#1d4ed8' : '#6d28d9'};margin-bottom:4px">${m.role === 'user' ? '👤 Bạn hỏi:' : `<img src="assets/mimi/mimi_idle.png" style="width:18px;height:18px;vertical-align:middle;border-radius:50%;margin-right:4px"/>Quản gia Mimi (${escHtml(m.model || 'Gemini')}):`}</div>
+            <div style="white-space:pre-wrap;font-size:13px;line-height:1.5;color:#0f172a">${escHtml(m.text)}</div>
+          </div>
+        `).join('')
+      : '<div style="text-align:center;color:#64748b;padding:24px 10px;font-size:13px"><img src="assets/mimi/mimi_idle.png" style="width:68px;height:68px;object-fit:contain;display:block;margin:0 auto 6px"/><b>Meo~ Quản gia Mimi nghe đây ạ!</b><br/>Hãy chọn một câu hỏi gợi ý bên trên hoặc hỏi bất kỳ điều gì về tồn kho, xuất nhập, vật tư sắp hết...</div>';
+
+    contentHtml = `
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
+        <button type="button" class="btn-mini" onclick="askAiQuick('Vật tư nào đang dưới mức tồn tối thiểu cần mua bổ sung gấp?')">📉 Vật tư sắp hết?</button>
+        <button type="button" class="btn-mini" onclick="askAiQuick('Tóm tắt nhanh tình hình nhập - xuất - tồn tháng này của kho.')">📊 Tóm tắt tháng này</button>
+        <button type="button" class="btn-mini" onclick="askAiQuick('Liệt kê các vật tư đang tồn nhiều giá trị cao nhưng tháng này chưa xuất lần nào.')">🧊 Hàng tồn chậm luân chuyển</button>
+        <button type="button" class="btn-mini" onclick="askAiQuick('Thống kê các chứng từ xuất kho gần đây nhất và tổng giá trị.')">🧾 Xuất kho gần đây</button>
+      </div>
+      <div id="aiChatBox" style="max-height:300px;overflow-y:auto;padding:8px;background:#fff;border:1px solid #e2e8f0;border-radius:6px;margin-bottom:10px">${historyHtml}</div>
+      <div style="display:flex;gap:8px">
+        <input id="aiQuestionInput" style="flex:1" placeholder="Hỏi Quản gia Mimi về kho (VD: Tồn PVC 90 còn bao nhiêu? Tháng này xuất nhiều nhất món gì?)..." onkeydown="if(event.key==='Enter'){event.preventDefault();sendAiQuestionUI();}" />
+        <button type="button" id="btnSendAiQ" class="btn btn-primary" onclick="sendAiQuestionUI()">Hỏi Quản gia Mimi</button>
+      </div>
+    `;
+  } else if (aiCurrentTab === 'voucher') {
+    contentHtml = `
+      <div style="background:#f5f3ff;border:1px solid #ddd6fe;color:#4c1d95;padding:8px 12px;border-radius:6px;font-size:12.5px;margin-bottom:10px">
+        Dán tin nhắn Zalo yêu cầu vật tư của đội thi công <b>hoặc</b> chọn ảnh chụp phiếu giao hàng / hóa đơn giấy → AI tự ghép đúng mã <code>VT-...</code> trong kho để mở sẵn màn hình lập phiếu!
+      </div>
+      <div class="form-grid-2" style="margin-bottom:8px">
+        <div class="form-group">
+          <label>Loại phiếu muốn tạo</label>
+          <select id="aiVoucherType">
+            <option value="PX">Phiếu Xuất kho (PX)</option>
+            <option value="PN">Phiếu Nhập kho (PN)</option>
+            <option value="MH">Đề nghị / Hóa đơn Mua hàng (MH)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Ảnh chụp hóa đơn / phiếu giấy (Tùy chọn)</label>
+          <div style="display:flex;gap:6px;align-items:center">
+            <button type="button" class="btn btn-secondary" style="padding:6px 10px" onclick="pickAiVoucherImageUI()">📷 Chọn ảnh...</button>
+            <span id="aiImgName" style="font-size:12px;color:#475569;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${aiSelectedImage ? escHtml(aiSelectedImage.fileName) : 'Chưa chọn ảnh'}</span>
+            ${aiSelectedImage ? `<button type="button" class="btn-mini" onclick="aiSelectedImage=null;openAiAssistantModal('voucher')">✕</button>` : ''}
+          </div>
+        </div>
+      </div>
+      <div class="form-group" style="margin-bottom:10px">
+        <label>Dán tin nhắn Zalo / danh sách vật tư cần nhập xuất</label>
+        <textarea id="aiVoucherText" rows="4" style="width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:4px;font-family:inherit" placeholder="VD: Xuất cho Đội Thi Công 10 cây ống PVC 90, 4 coude PVC 90, 2 van đồng 34 đi sửa tuyến Bình Phong Thạnh..."></textarea>
+      </div>
+      <div style="display:flex;gap:8px;margin-bottom:10px">
+        <button type="button" id="btnAiParse" class="btn btn-primary" onclick="runAiParseVoucherUI()">✨ AI Phân tích & Ghép mã vật tư</button>
+      </div>
+      <div id="aiParsePreview">${renderAiParsedPreviewHtml()}</div>
+    `;
+  } else {
+    contentHtml = `
+      <div style="background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;padding:10px 12px;border-radius:6px;font-size:12.5px;margin-bottom:12px">
+        <b>Cách lấy Gemini API Key miễn phí (1 phút):</b><br/>
+        1. Mở trang <b>https://aistudio.google.com/apikey</b> và đăng nhập Gmail.<br/>
+        2. Bấm <b>Create API key</b> → Copy chuỗi bắt đầu bằng <code>AIza...</code>.<br/>
+        3. Dán vào ô bên dưới → bấm <b>🔍 Kiểm tra kết nối</b> → <b>💾 Lưu cấu hình</b>. (Khóa được mã hóa an toàn bằng Windows DPAPI trên máy bạn).
+      </div>
+      <div class="form-group" style="margin-bottom:10px">
+        <label>Gemini API Key *</label>
+        <input type="password" id="aiApiKeyInput" value="${escHtml(cfg.apiKey || '')}" placeholder="AIzaSy..." />
+      </div>
+      <div class="form-group" style="margin-bottom:12px">
+        <label>Mô hình AI (Model)</label>
+        <select id="aiModelSelect">
+          <option value="gemini-2.5-flash" ${(cfg.model || 'gemini-2.5-flash') === 'gemini-2.5-flash' ? 'selected' : ''}>Gemini 2.5 Flash (Nhanh, miễn phí, đọc ảnh & tiếng Việt rất tốt — Khuyên dùng)</option>
+          <option value="gemini-2.0-flash" ${cfg.model === 'gemini-2.0-flash' ? 'selected' : ''}>Gemini 2.0 Flash (Dự phòng siêu nhanh)</option>
+          <option value="gemini-2.5-pro" ${cfg.model === 'gemini-2.5-pro' ? 'selected' : ''}>Gemini 2.5 Pro (Phân tích sâu chuyên nghiệp)</option>
+        </select>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button type="button" class="btn btn-primary" onclick="testAiConfigUI()">🔍 Kiểm tra kết nối AI</button>
+        <button type="button" class="btn btn-success" onclick="saveAiConfigUI()">💾 Lưu cấu hình AI</button>
+      </div>
+    `;
+  }
+
+  setMimiState('excited', 'Dạ, Quản gia Mimi nghe đây ạ! 🐱');
+  openModal('🐱 Quản gia Mimi — Trợ lý Kho AI (Gemini)', `
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;padding-bottom:8px;border-bottom:1px solid #e2e8f0">
+      ${tabBtn('chat', '💬 Hỏi đáp & Phân tích kho')}
+      ${tabBtn('voucher', '📝 Zalo / Ảnh giấy → Lập phiếu')}
+      ${tabBtn('settings', cfg.apiKey ? '⚙️ Cài đặt AI (Đã kết nối)' : '⚙️ Cài đặt API Key')}
+    </div>
+    ${contentHtml}
+  `, `<button class="btn btn-secondary" onclick="closeModal()">Đóng</button>`);
+}
+
+function askAiQuick(q) {
+  const inp = document.getElementById('aiQuestionInput');
+  if (inp) inp.value = q;
+  sendAiQuestionUI();
+}
+
+async function sendAiQuestionUI() {
+  const inp = document.getElementById('aiQuestionInput');
+  const q = inp?.value?.trim();
+  if (!q) return;
+  const btn = document.getElementById('btnSendAiQ');
+  if (btn) { btn.disabled = true; btn.textContent = 'Quản gia Mimi đang tra kho...'; }
+  setMimiState('thinking', 'Meo~ Để Quản gia Mimi tra sổ kho ngay nha! 🔍');
+  aiChatHistory.push({ role: 'user', text: q });
+  if (inp) inp.value = '';
+  try {
+    const res = await callApi(window.api.aiAsk({ warehouseId: state.activeWarehouseId || null, question: q }));
+    aiChatHistory.push({ role: 'ai', text: res.answer, model: res.modelUsed });
+    setMimiState('excited', 'Quản gia Mimi tra xong rồi ạ! 🐱✨');
+  } catch {
+    aiChatHistory.pop();
+  } finally {
+    openAiAssistantModal('chat');
+    const box = document.getElementById('aiChatBox');
+    if (box) box.scrollTop = box.scrollHeight;
+  }
+}
+
+async function pickAiVoucherImageUI() {
+  const res = await callApi(window.api.aiPickImage());
+  if (!res) return;
+  aiSelectedImage = res;
+  const el = document.getElementById('aiImgName');
+  if (el) el.textContent = res.fileName;
+  showToast(`Đã chọn ảnh: ${res.fileName}`);
+}
+
+function renderAiParsedPreviewHtml() {
+  if (!aiLastParsedVoucher) return '';
+  const r = aiLastParsedVoucher;
+  const rows = (r.matched || []).map((it) => `
+    <tr>
+      <td><b>${escHtml(it.code)}</b></td>
+      <td>${escHtml(it.name)}</td>
+      <td>${escHtml(it.unit_name || '')}</td>
+      <td class="num"><b>${fmtNum(it.qty)}</b></td>
+      <td class="num">${fmtNum(it.unit_price)}</td>
+    </tr>
+  `).join('') || '<tr><td colspan="5" style="text-align:center;color:#b45309">Không ghép được mã vật tư nào.</td></tr>';
+
+  const unmatchedHtml = (r.unmatched || []).length
+    ? `<div style="margin-top:8px;padding:8px 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:5px;font-size:12.5px;color:#991b1b"><b>⚠️ Chưa khớp mã trong danh mục (${r.unmatched.length} dòng):</b> ${r.unmatched.map((u) => `${escHtml(u.raw_name)} (SL: ${u.qty})`).join('; ')}</div>`
+    : '';
+
+  return `
+    <div style="border:1px solid #86efac;background:#f0fdf4;border-radius:6px;padding:10px">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+        <div style="font-size:13px;color:#166534"><b>✅ AI đã ghép thành công ${r.matched.length} dòng vật tư</b>${r.partner_name ? ` — Đối tượng: <b>${escHtml(r.partner_name)}</b>` : ''}</div>
+        ${r.matched.length > 0 ? `<button type="button" class="btn btn-success" onclick="applyAiParsedToVoucher()">✅ Đổ ${r.matched.length} dòng vào màn hình Lập phiếu</button>` : ''}
+      </div>
+      <table class="data-table">
+        <thead><tr><th>Mã</th><th>Tên vật tư khớp trong kho</th><th>ĐVT</th><th class="num">SL</th><th class="num">Đơn giá</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      ${unmatchedHtml}
+    </div>
+  `;
+}
+
+async function runAiParseVoucherUI() {
+  const voucherType = document.getElementById('aiVoucherType')?.value || 'PX';
+  const textInput = document.getElementById('aiVoucherText')?.value?.trim() || '';
+  if (!textInput && !aiSelectedImage) {
+    return appAlert('Vui lòng dán tin nhắn Zalo hoặc chọn ảnh phiếu giao hàng trước khi bấm phân tích!');
+  }
+  const btn = document.getElementById('btnAiParse');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Quản gia Mimi đang đọc & ghép mã...'; }
+  setMimiState('thinking', 'Đợi Quản gia Mimi đọc phiếu & ghép mã VT nha! 🐾');
+  try {
+    aiLastParsedVoucher = await callApi(window.api.aiParseVoucher({
+      warehouseId: state.activeWarehouseId || null,
+      voucherType,
+      textInput,
+      imagePath: aiSelectedImage?.filePath || ''
+    }));
+    const wrap = document.getElementById('aiParsePreview');
+    if (wrap) wrap.innerHTML = renderAiParsedPreviewHtml();
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '✨ Quản gia Mimi Phân tích & Ghép mã vật tư'; }
+    setMimiState('excited', 'Ghép mã xong rồi nè! Kiểm tra lại rồi đổ vào phiếu nha 🐱');
+  }
+}
+
+function applyAiParsedToVoucher() {
+  if (!aiLastParsedVoucher || !aiLastParsedVoucher.matched?.length) return;
+  const r = aiLastParsedVoucher;
+  const items = r.matched.map((it) => ({
+    product_id: it.product_id,
+    to_product_id: it.product_id,
+    unit_id: it.unit_id,
+    conversion_rate: 1,
+    qty_input: it.qty,
+    to_qty_base: it.qty,
+    unit_price: it.unit_price,
+    location_id: '',
+    _touched: true
+  }));
+  clearModalBackStack();
+  openVoucherModal(r.voucher_type || 'PX', {
+    warehouse_id: state.activeWarehouseId || state.master.warehouses[0]?.id,
+    partner_id: r.partner_id || '',
+    note: r.note || 'Lập tự động từ Quản gia Mimi (AI)',
+    items
+  });
+  showToast(`🤖 Đã đổ ${items.length} vật tư vào phiếu! Kiểm tra lại rồi bấm Lưu nhé.`);
+}
+
+async function testAiConfigUI() {
+  const apiKey = document.getElementById('aiApiKeyInput')?.value?.trim() || '';
+  const model = document.getElementById('aiModelSelect')?.value || 'gemini-2.5-flash';
+  const res = await callApi(window.api.aiTestConnection({ apiKey, model }));
+  await appAlert(`${res.reply}\n(Model đang dùng: ${res.modelUsed})`, '🐱 Quản gia Mimi kết nối thành công');
+}
+
+async function saveAiConfigUI() {
+  const apiKey = document.getElementById('aiApiKeyInput')?.value?.trim() || '';
+  const model = document.getElementById('aiModelSelect')?.value || 'gemini-2.5-flash';
+  await callApi(window.api.aiSaveConfig({ apiKey, model }));
+  showToast('🤖 Đã lưu cấu hình Trợ lý Kho AI!');
+  openAiAssistantModal('chat');
+}
+
+// ==================== QUẢN GIA MIMI AI PET CONTROLLER ====================
+const MIMI_SPRITES = {
+  idle: 'assets/mimi/mimi_idle.png',
+  lick: 'assets/mimi/mimi_lick.png',
+  whisker: 'assets/mimi/mimi_whisker.png',
+  ball: 'assets/mimi/mimi_ball.png',
+  excited: 'assets/mimi/mimi_idle.png',
+  thinking: 'assets/mimi/mimi_whisker.png'
+};
+
+const MIMI_FX = {
+  idle: '',
+  lick: '🐾',
+  whisker: '✨',
+  ball: '🧶',
+  excited: '💛',
+  thinking: '🔍'
+};
+
+const MIMI_LINES = {
+  idle: [
+    'Quản gia Mimi đang canh kho đây ạ! 🐱',
+    'Cần tra tồn kho hay lập phiếu từ Zalo cứ bấm em nha!',
+    'Meo~ Chúc bạn làm việc thật nhẹ nhàng nhé!'
+  ],
+  lick: [
+    'Đang liếm chân sạch sẽ chờ lệnh đây~ 🐾',
+    'Rảnh quá liếm chân tí cho thơm tho~ 🐾',
+    'Mèo thủ kho là chân phải sạch bong kin kít! 🐾'
+  ],
+  whisker: [
+    'Vuốt râu chỉnh vest cho bảnh trai nào~ 😼',
+    'Thủ kho chuyên nghiệp là râu phải thẳng tắp! ✨',
+    'Vuốt râu suy ngẫm xem hôm nay xuất mấy phiếu nào~ ✨'
+  ],
+  ball: [
+    'Lăn chơi cuộn len tí, cần tra kho cứ gọi em nha! 🧶',
+    'Meo meo~ Bắt được quả bóng rồi! 🧶',
+    'Nghỉ giải lao chơi bóng xíu, bấm em là em đứng dậy ngay! 🧶'
+  ]
+};
+
+let mimiIdleTimer = null;
+let mimiBubbleTimer = null;
+let mimiCurrentState = 'idle';
+let mimiDragBound = false;
+let mimiLastGestureIdx = -1;
+
+function setMimiState(mode = 'idle', customSpeech = null, bubbleDurationMs = 5200) {
+  const wrap = document.getElementById('mimiSpriteWrap');
+  const img = document.getElementById('mimiImg');
+  const fx = document.getElementById('mimiFx');
+  const widget = document.getElementById('mimiWidget');
+  if (!wrap || !img || !widget || widget.classList.contains('hidden')) return;
+
+  mimiCurrentState = mode;
+  img.src = MIMI_SPRITES[mode] || MIMI_SPRITES.idle;
+  if (fx) fx.textContent = MIMI_FX[mode] || '';
+  wrap.className = `mimi-sprite-wrap mimi-state-${mode}`;
+
+  if (customSpeech && !widget.classList.contains('mimi-minimized')) {
+    showMimiBubble(customSpeech, bubbleDurationMs);
+  }
+}
+
+function showMimiBubble(text, durationMs = 5200) {
+  const bubble = document.getElementById('mimiBubble');
+  const widget = document.getElementById('mimiWidget');
+  if (!bubble || !widget || widget.classList.contains('mimi-minimized')) return;
+  bubble.textContent = text;
+  bubble.classList.remove('hidden');
+  if (mimiBubbleTimer) clearTimeout(mimiBubbleTimer);
+  mimiBubbleTimer = setTimeout(() => {
+    bubble.classList.add('hidden');
+  }, durationMs);
+}
+
+function triggerMimiGesture(gesture) {
+  const lines = MIMI_LINES[gesture] || MIMI_LINES.idle;
+  const speech = lines[Math.floor(Math.random() * lines.length)];
+  setMimiState(gesture, speech, 5500);
+  scheduleMimiIdleLoop(9500);
+}
+
+function toggleMimiMinimize() {
+  const widget = document.getElementById('mimiWidget');
+  if (!widget) return;
+  const minimized = widget.classList.toggle('mimi-minimized');
+  try { localStorage.setItem('nghia_kwa_mimi_min', minimized ? '1' : '0'); } catch {}
+  if (minimized) {
+    const bubble = document.getElementById('mimiBubble');
+    if (bubble) bubble.classList.add('hidden');
+  } else {
+    setMimiState('excited', 'Quản gia Mimi quay lại trực kho rồi đây! 🐱', 4000);
+  }
+}
+
+function scheduleMimiIdleLoop(delayMs = 8000) {
+  if (mimiIdleTimer) clearTimeout(mimiIdleTimer);
+  mimiIdleTimer = setTimeout(() => {
+    const widget = document.getElementById('mimiWidget');
+    if (!widget || widget.classList.contains('hidden') || widget.classList.contains('mimi-minimized')) {
+      scheduleMimiIdleLoop(10000);
+      return;
+    }
+    // Khi không bị gọi (modal AI không mở và không đang thinking), Quản gia Mimi tự diễn cử chỉ
+    const modalOpen = !document.getElementById('modalOverlay')?.classList.contains('hidden');
+    if (modalOpen || mimiCurrentState === 'thinking') {
+      scheduleMimiIdleLoop(7000);
+      return;
+    }
+
+    const cycle = ['lick', 'whisker', 'ball', 'idle'];
+    mimiLastGestureIdx = (mimiLastGestureIdx + 1) % cycle.length;
+    const nextGesture = cycle[mimiLastGestureIdx];
+
+    let speech = null;
+    const shouldSpeak = Math.random() < 0.72;
+    if (shouldSpeak) {
+      if (nextGesture === 'idle' && state.master?.products?.length) {
+        const lowCount = state.master.products.filter((p) => Number(p.min_stock || 0) > 0 && Number(p.current_stock || 0) < Number(p.min_stock || 0)).length;
+        if (lowCount > 0 && Math.random() < 0.5) {
+          speech = `Meo! Có ${lowCount} vật tư dưới mức tồn tối thiểu đó nha! Bấm em hỏi liền! 📉`;
+        }
+      }
+      if (!speech) {
+        const arr = MIMI_LINES[nextGesture] || MIMI_LINES.idle;
+        speech = arr[Math.floor(Math.random() * arr.length)];
+      }
+    }
+
+    setMimiState(nextGesture, speech, 4800);
+    const nextDelay = nextGesture === 'idle' ? 6500 : 8500;
+    scheduleMimiIdleLoop(nextDelay);
+  }, delayMs);
+}
+
+function initMimiPet() {
+  const widget = document.getElementById('mimiWidget');
+  if (!widget) return;
+  widget.classList.remove('hidden');
+
+  try {
+    if (localStorage.getItem('nghia_kwa_mimi_min') === '1') {
+      widget.classList.add('mimi-minimized');
+    }
+    const savedPos = JSON.parse(localStorage.getItem('nghia_kwa_mimi_pos') || 'null');
+    if (savedPos && typeof savedPos.left === 'number' && typeof savedPos.top === 'number') {
+      const maxL = Math.max(10, window.innerWidth - 130);
+      const maxT = Math.max(10, window.innerHeight - 150);
+      widget.style.left = `${Math.min(Math.max(8, savedPos.left), maxL)}px`;
+      widget.style.top = `${Math.min(Math.max(8, savedPos.top), maxT)}px`;
+      widget.style.right = 'auto';
+      widget.style.bottom = 'auto';
+    }
+  } catch {}
+
+  if (!mimiDragBound) {
+    mimiDragBound = true;
+    let dragging = false;
+    let moved = false;
+    let startX = 0, startY = 0, origLeft = 0, origTop = 0;
+
+    widget.addEventListener('mousedown', (e) => {
+      if (e.target.closest('button') || e.target.closest('#mimiBubble')) return;
+      dragging = true;
+      moved = false;
+      const rect = widget.getBoundingClientRect();
+      startX = e.clientX;
+      startY = e.clientY;
+      origLeft = rect.left;
+      origTop = rect.top;
+      e.preventDefault();
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (Math.abs(dx) > 5 || Math.abs(dy) > 5) moved = true;
+      if (!moved) return;
+      const maxL = Math.max(10, window.innerWidth - widget.offsetWidth - 6);
+      const maxT = Math.max(10, window.innerHeight - widget.offsetHeight - 6);
+      const nextL = Math.min(Math.max(6, origLeft + dx), maxL);
+      const nextT = Math.min(Math.max(6, origTop + dy), maxT);
+      widget.style.left = `${nextL}px`;
+      widget.style.top = `${nextT}px`;
+      widget.style.right = 'auto';
+      widget.style.bottom = 'auto';
+    });
+
+    window.addEventListener('mouseup', () => {
+      if (!dragging) return;
+      dragging = false;
+      if (moved) {
+        const rect = widget.getBoundingClientRect();
+        try { localStorage.setItem('nghia_kwa_mimi_pos', JSON.stringify({ left: rect.left, top: rect.top })); } catch {}
+      } else {
+        // Click trực tiếp vào Quản gia Mimi
+        if (widget.classList.contains('mimi-minimized')) {
+          toggleMimiMinimize();
+        } else {
+          openAiAssistantModal();
+        }
+      }
+    });
+  }
+
+  setMimiState('idle', 'Meo~ Quản gia Mimi đã vào ca trực kho rồi ạ! 🐱', 4500);
+  scheduleMimiIdleLoop(7500);
+}
+
+function hideMimiPet() {
+  const widget = document.getElementById('mimiWidget');
+  if (widget) widget.classList.add('hidden');
+  if (mimiIdleTimer) { clearTimeout(mimiIdleTimer); mimiIdleTimer = null; }
+  if (mimiBubbleTimer) { clearTimeout(mimiBubbleTimer); mimiBubbleTimer = null; }
 }
