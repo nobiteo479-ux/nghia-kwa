@@ -357,14 +357,154 @@ class AiAssistantService {
     return out;
   }
 
-  _tryLocalFastCommand(question) {
-    const norm = String(question || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').trim();
+  _normVN(s) {
+    return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
+  }
+
+  _fmtMoney(n) {
+    return Math.round(Number(n || 0)).toLocaleString('vi-VN') + ' đ';
+  }
+
+  _fmtQty(n) {
+    const v = Number(n || 0);
+    return Number.isInteger(v) ? v.toLocaleString('vi-VN') : v.toLocaleString('vi-VN', { maximumFractionDigits: 2 });
+  }
+
+  _searchProductsLocal(products, phrase) {
+    const waterSynonyms = {
+      co: ['co', 'coude', 'cut'],
+      cut: ['cut', 'coude', 'co'],
+      coude: ['coude', 'co', 'cut'],
+      noi: ['noi', 'manchon', 'mang'],
+      manchon: ['manchon', 'noi'],
+      te: ['te', 'tee'],
+      tee: ['tee', 'te'],
+      racco: ['racco', 'rac'],
+      rac: ['rac', 'racco'],
+      giam: ['giam', 'thu', 'con', 'reduction'],
+      thu: ['thu', 'giam', 'con'],
+      dh: ['dh', 'dhn', 'dong ho'],
+      dhn: ['dhn', 'dong ho'],
+      bich: ['bich', 'flange'],
+      dai: ['dai', 'khoi thuy'],
+      bit: ['bit', 'bouchon', 'nap'],
+      nut: ['nut', 'bit', 'bouchon'],
+      pvc: ['pvc', 'upvc'],
+      pe: ['pe', 'hdpe'],
+      hdpe: ['hdpe', 'pe'],
+      van: ['van', 'khoa']
+    };
+    const stopWords = new Set([
+      'bao', 'nhieu', 'loai', 'trong', 'kho', 'con', 'khong', 'nao', 'nhung', 'cac', 'la', 'gi', 'cua',
+      'cho', 'xem', 'liet', 'ke', 'tim', 'kiem', 'ton', 'vat', 'tu', 'hang', 'hoa', 'ma', 'hien', 'tai',
+      'nay', 'toi', 'anh', 'chi', 'em', 'mimi', 'hoi', 'biet', 'voi', 'duoc', 'hay', 'can', 'mua',
+      'xuat', 'nhap', 'tinh', 'tien', 'gia', 'mo', 'lap', 'phieu', 'lam', 'giup', 'di', 'dem', 'kiem',
+      'tra', 'tong', 'cong', 'het', 'cai', 'cay', 'met', 'bo', 'chiec', 'cuon', 'hop', 'kg', 'lit', 'binh', 'may', 'nhanh'
+    ]);
+    const preClean = String(phrase || '').replace(/có\s+(?:bao\s+nhiêu|mấy|những|tổng\s+cộng|còn|không)/gi, ' ');
+    const rawTokens = this._normVN(preClean)
+      .replace(/([a-z])(\d)/g, '$1 $2')
+      .replace(/(\d)([a-z])/g, '$1 $2')
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 2);
+    const qTokens = rawTokens.filter((t) => !stopWords.has(t));
+    if (!qTokens.length) return [];
+
+    const tokenGroups = qTokens.map((t) => waterSynonyms[t] || [t]);
+    const scored = [];
+    for (const p of products) {
+      const hay = this._normVN(`${p.code} ${p.name} ${p.group_name || ''}`);
+      const hayWords = hay.replace(/([a-z])(\d)/g, '$1 $2').split(/[^a-z0-9]+/);
+      let hits = 0;
+      let exactWordHits = 0;
+      for (const alts of tokenGroups) {
+        const matchedWord = alts.some((alt) => hayWords.includes(alt) || (alt.includes(' ') && hay.includes(alt)));
+        const matchedSub = matchedWord || alts.some((alt) => hay.includes(alt));
+        if (matchedSub) hits += 1;
+        if (matchedWord) exactWordHits += 1;
+      }
+      if (hits > 0) {
+        scored.push({ p, hits, exactWordHits, nameLen: p.name.length });
+      }
+    }
+    scored.sort((a, b) => (b.hits - a.hits) || (b.exactWordHits - a.exactWordHits) || (a.nameLen - b.nameLen));
+    const allHit = scored.filter((x) => x.hits === tokenGroups.length);
+    return (allHit.length ? allHit : scored).map((x) => x.p);
+  }
+
+  _parseQtyItemSegments(question) {
+    // Tách các đoạn như "10 co PVC 90, 5 ống PVC 60" hoặc "10 co 90 và 5 nối 60"
+    const cleaned = String(question || '')
+      .replace(/tính tiền|tính giá|báo giá|bao nhiêu tiền|giúp anh|giúp em|giúp tôi|cho anh|cho em|trong kho|mimi ơi|quản gia mimi|mimi/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const parts = cleaned.split(/(?:,|;|\+|\s+và\s+|\s+với\s+|\s+va\s+|\s+voi\s+)/i).map((s) => s.trim()).filter(Boolean);
+    const segs = [];
+    for (const part of parts) {
+      // Khớp số lượng đứng đầu (có thể có chữ "xuất", "nhập", "lấy" phía trước)
+      const m = part.match(/(?:^|(?:xuất\s+kho|nhập\s+kho|xuat\s+kho|nhap\s+kho|xuất|nhập|xuat|nhap|mua|lấy|lay|cho)\s+)(\d+(?:[.,]\d+)?)\s+(?:(?:cai|cay|met|bo|chiec|cuon|hop|kg|lit|binh|cái|cây|mét|bộ|chiếc|cuộn|hộp|bình)\s+)?(.+)$/i);
+      if (m) {
+        const qty = Number(m[1].replace(',', '.'));
+        const itemText = m[2].replace(/\s+(?:cho|từ|tu|của|cua)\s+.+$/i, '').trim();
+        if (qty > 0 && itemText.length >= 2) {
+          segs.push({ qty, itemText });
+        }
+      }
+    }
+    return segs;
+  }
+
+  _getPeriodRange(norm) {
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const y = now.getFullYear();
+    const m = now.getMonth() + 1;
+    const d = now.getDate();
+    const today = `${y}-${pad(m)}-${pad(d)}`;
+    if (/hom nay/.test(norm)) {
+      return { label: `hôm nay (${pad(d)}/${pad(m)}/${y})`, from: today, to: today };
+    }
+    if (/thang truoc/.test(norm)) {
+      const pm = m === 1 ? 12 : m - 1;
+      const py = m === 1 ? y - 1 : y;
+      const lastDay = new Date(py, pm, 0).getDate();
+      return { label: `tháng ${pm}/${py}`, from: `${py}-${pad(pm)}-01`, to: `${py}-${pad(pm)}-${pad(lastDay)}` };
+    }
+    if (/nam nay|ca nam/.test(norm)) {
+      return { label: `năm ${y}`, from: `${y}-01-01`, to: today };
+    }
+    return { label: `tháng ${m}/${y}`, from: `${y}-${pad(m)}-01`, to: today };
+  }
+
+  _tryLocalFastCommand(question, warehouseDB, activeWarehouseId) {
+    const norm = this._normVN(question).trim();
     const hasDigit = /\d/.test(norm);
-    // Chỉ chạy nhanh nội bộ cho các lệnh mở màn hình/báo cáo đơn giản không kèm số lượng vật tư cụ thể
+
+    // 0. Thực đơn hướng dẫn các lệnh Quản gia Mimi làm được tức thì
+    if (/(mimi lam duoc gi|huong dan hoi|lenh cua mimi|giup do|help)/.test(norm)) {
+      return {
+        answer: [
+          'Meo~ **Quản gia Mimi** có thể xử lý **tức thì (0 giây, chạy cả khi mất mạng)** toàn bộ các lệnh sau:',
+          '• **Tính tiền & VAT**: *"Tính tiền 10 co PVC 90 và 5 ống PVC 60"*, *"Tính tiền 10 co 90 có VAT 8%"*',
+          '• **Kiểm tra đủ hàng**: *"Kho có đủ 50 ống PVC 90 không?"*',
+          '• **Quy đổi mét ↔ cây**: *"100 mét ống PVC 90 cần bao nhiêu cây?"*',
+          '• **Tra đơn giá nhanh**: *"Giá van đồng 34 bao nhiêu?"*',
+          '• **Kiểm đếm & tra tồn**: *"Có bao nhiêu loại ống PVC trong kho?"*, *"Tổng tồn kho"*, *"Vật tư nào sắp hết?"*',
+          '• **Dự trù kinh phí mua hàng**: *"Cần mua thêm bao nhiêu tiền để đủ tồn kho?"*',
+          '• **Tổng hợp nhập – xuất theo kỳ**: *"Hôm nay xuất bao nhiêu tiền?"*, *"Tháng này nhập xuất bao nhiêu?"*, *"Tháng trước xuất bao nhiêu?"*',
+          '• **Top vật tư & hàng tồn lâu**: *"Top vật tư xuất nhiều nhất"*, *"Hàng tồn giá trị cao nhất"*, *"Hàng tồn chậm luân chuyển"*',
+          '• **Thống kê Đội thi công / NCC**: *"Đội nào lấy vật tư nhiều nhất?"*, *"Mua của nhà cung cấp nào nhiều nhất?"*',
+          '• **Lập phiếu & mở màn hình**: *"Xuất 5 ống PVC 60 cho Đội Thi Công"*, *"Mở báo cáo NXT"*, *"Mở đồng bộ đám mây"*, *"Mở kho sao lưu an toàn"*'
+        ].join('\n'),
+        action: null
+      };
+    }
+
+    // 1. Lệnh mở nhanh các màn hình / báo cáo (0 giây)
     if (/(mo|xem).*bao cao.*(nxt|nhap xuat ton)/.test(norm) || /^bao cao (nxt|nhap xuat ton)/.test(norm)) {
       return { answer: 'Dạ, Quản gia Mimi mở ngay **Báo cáo Tổng hợp Nhập – Xuất – Tồn** cho bạn đây ạ!', action: { type: 'OPEN_NXT_REPORT', label: 'Mở Báo cáo Tổng hợp Nhập – Xuất – Tồn' } };
     }
-    if (/(mo|xem).*(vat tu sap het|duoi.*toi thieu|ton toi thieu)/.test(norm)) {
+    if (/(mo|xem).*(vat tu sap het|duoi.*toi thieu|ton toi thieu)/.test(norm) && !/(liet ke|nhung|nao)/.test(norm)) {
       return { answer: 'Dạ, Quản gia Mimi mở ngay **Báo cáo vật tư dưới mức tồn tối thiểu** ạ!', action: { type: 'OPEN_LOW_STOCK', label: 'Mở Báo cáo Vật tư dưới mức tồn tối thiểu' } };
     }
     if (/(mo|xem).*(vuot.*toi da|ton toi da)/.test(norm)) {
@@ -391,12 +531,347 @@ class AiAssistantService {
     if (!hasDigit && /^(mo|lap|tao).*(phieu nhap|nhap kho)/.test(norm)) {
       return { answer: 'Dạ, Quản gia Mimi mở ngay màn hình **Lập Phiếu Nhập kho (PN)** ạ!', action: { type: 'OPEN_VOUCHER', voucher_type: 'PN', items: [], label: 'Mở Phiếu Nhập kho' } };
     }
+
+    if (!warehouseDB) return null;
+
+    // 2. QUY ĐỔI MÉT <-> CÂY ỐNG TỨC THÌ (VD: "100 mét ống PVC 90 cần bao nhiêu cây?")
+    const meterMatch = norm.match(/(\d+(?:[.,]\d+)?)\s*(?:m\b|met\b).*(?:bao nhieu cay|can may cay|quy doi|doi ra cay)/);
+    if (meterMatch) {
+      const meters = Number(meterMatch[1].replace(',', '.'));
+      const master = warehouseDB.getMasterData(activeWarehouseId || null);
+      const matches = this._searchProductsLocal(master.products, question);
+      const p = matches[0] || null;
+      let metersPerPipe = 4; // Tiêu chuẩn ống nhựa cấp nước 4m/cây
+      if (p && Array.isArray(master.conversions)) {
+        const conv = master.conversions.find((c) => c.product_id === p.id && Number(c.conversion_rate) > 1);
+        if (conv) metersPerPipe = Number(conv.conversion_rate);
+      }
+      const exactPipes = meters / metersPerPipe;
+      const ceilPipes = Math.ceil(exactPipes);
+      if (p) {
+        const price = Number(p.default_import_price || 0);
+        const enough = Number(p.current_stock || 0) >= ceilPipes;
+        return {
+          answer: `Meo~ Quy đổi nhanh cho **${p.code} — ${p.name}** (${metersPerPipe}m/cây):\n• **${this._fmtQty(meters)} mét** = **${this._fmtQty(exactPipes)} cây** → Cần lấy **${ceilPipes} cây** (dư ${this._fmtQty(ceilPipes * metersPerPipe - meters)}m)\n• Tồn hiện tại: **${this._fmtQty(p.current_stock)} ${p.base_unit_name || ''}** → ${enough ? '✅ **ĐỦ hàng xuất**' : `⚠️ **THIẾU ${this._fmtQty(ceilPipes - Number(p.current_stock || 0))} cây**`}\n• Ước tính thành tiền (${ceilPipes} cây × ${this._fmtMoney(price)}): **${this._fmtMoney(ceilPipes * price)}**`,
+          action: {
+            type: 'OPEN_VOUCHER', voucher_type: 'PX', partner_id: '', note: `Xuất ${meters}m (${ceilPipes} cây) ${p.name}`,
+            items: [{ product_id: p.id, code: p.code, name: p.name, unit_id: p.base_unit_id, unit_name: p.base_unit_name, qty: ceilPipes, unit_price: price }],
+            label: `Lập Phiếu Xuất ${ceilPipes} cây ${p.code}`
+          },
+          autoExecute: false
+        };
+      }
+      return {
+        answer: `Meo~ Theo chuẩn ống nước **${metersPerPipe}m/cây**: **${this._fmtQty(meters)} mét** = **${this._fmtQty(exactPipes)} cây** → cần lấy **${ceilPipes} cây** ạ!`,
+        action: null
+      };
+    }
+
+    // 3. KIỂM TRA ĐỦ HÀNG XUẤT KHO KHÔNG (VD: "Kho có đủ 50 ống PVC 90 không?")
+    const enoughMatch = norm.match(/(?:co du|du hang|du de xuat|du cho)\s+(\d+(?:[.,]\d+)?)\s+(?:(?:cai|cay|met|bo|chiec|cuon|hop|kg|lit)\s+)?(.+?)(?:\s+khong|\?|$)/);
+    if (enoughMatch) {
+      const reqQty = Number(enoughMatch[1].replace(',', '.'));
+      const itemQuery = enoughMatch[2].trim();
+      const master = warehouseDB.getMasterData(activeWarehouseId || null);
+      const matches = this._searchProductsLocal(master.products, itemQuery);
+      if (matches.length) {
+        const lines = matches.slice(0, 8).map((p) => {
+          const st = Number(p.current_stock || 0);
+          const diff = st - reqQty;
+          const badge = diff >= 0
+            ? `✅ **ĐỦ** *(xuất xong còn dư ${this._fmtQty(diff)})*`
+            : `❌ **KHÔNG ĐỦ** *(thiếu ${this._fmtQty(Math.abs(diff))})*`;
+          return `• **${p.code}** — ${p.name}: Tồn **${this._fmtQty(st)} ${p.base_unit_name || ''}** / Cần **${this._fmtQty(reqQty)}** → ${badge}`;
+        });
+        return {
+          answer: `Meo~ Quản gia Mimi kiểm tra tồn kho tức thì cho số lượng **${this._fmtQty(reqQty)}**:\n\n${lines.join('\n')}`,
+          action: null
+        };
+      }
+    }
+
+    // 4. DỰ TRÙ KINH PHÍ MUA BỔ SUNG VẬT TƯ SẮP HẾT
+    if (/(du tru|mua bo sung|can mua them bao nhieu tien|kinh phi mua|de xuat mua hang|mua them hang sap het)/.test(norm)) {
+      const master = warehouseDB.getMasterData(activeWarehouseId || null);
+      const low = master.products.filter((p) => Number(p.min_stock || 0) > 0 && Number(p.current_stock || 0) < Number(p.min_stock || 0));
+      if (!low.length) {
+        return { answer: 'Meo~ Hiện **không có vật tư nào** dưới mức tồn tối thiểu nên chưa cần dự trù mua bổ sung ạ! ✅', action: null };
+      }
+      let totalBudget = 0;
+      const items = [];
+      const lines = [];
+      for (const p of low) {
+        const target = Number(p.max_stock || 0) > Number(p.min_stock || 0) ? Number(p.max_stock) : Number(p.min_stock);
+        const need = Math.max(1, Math.ceil(target - Number(p.current_stock || 0)));
+        const price = Number(p.default_import_price || 0);
+        const amt = need * price;
+        totalBudget += amt;
+        items.push({ product_id: p.id, code: p.code, name: p.name, unit_id: p.base_unit_id, unit_name: p.base_unit_name, qty: need, unit_price: price });
+        if (lines.length < 20) {
+          lines.push(`• **${p.code}** — ${p.name}: Tồn ${this._fmtQty(p.current_stock)} → Cần mua **${this._fmtQty(need)} ${p.base_unit_name || ''}** × ${this._fmtMoney(price)} = **${this._fmtMoney(amt)}**`);
+        }
+      }
+      return {
+        answer: `Meo~ **Dự trù kinh phí mua bổ sung (${low.length} mã sắp hết):**\n\n${lines.join('\n')}${low.length > 20 ? `\n*(...và ${low.length - 20} mã khác)*` : ''}\n\n💰 **TỔNG KINH PHÍ DỰ TRÙ:** **${this._fmtMoney(totalBudget)}**`,
+        action: { type: 'OPEN_VOUCHER', voucher_type: 'MH', partner_id: '', note: 'Dự trù mua bổ sung vật tư dưới tồn tối thiểu', items, label: `Lập Phiếu Mua hàng (${items.length} mã)` },
+        autoExecute: false
+      };
+    }
+
+    // 5. TÍNH TIỀN VẬT TƯ TỨC THÌ (Hỗ trợ 1 món, nhiều món, VAT 8%/10%) & LẬP PHIẾU NHANH
+    const isPriceCalc = /(tinh tien|tinh gia|bao gia|bao nhieu tien|het bao nhieu|thanh tien)/.test(norm);
+    const isQuickVoucherCmd = hasDigit && /^(xuat|nhap|mua|lap phieu xuat|lap phieu nhap|tao phieu xuat|tao phieu nhap)/.test(norm);
+
+    if (isPriceCalc || isQuickVoucherCmd) {
+      const vatMatch = norm.match(/(?:vat|thue)\s*(\d+(?:[.,]\d+)?)\s*%?/);
+      const vatRate = vatMatch ? Number(vatMatch[1].replace(',', '.')) : (/co vat|cong thue/.test(norm) ? 10 : 0);
+      const cleanForParse = question.replace(/(?:có|cộng|thêm)?\s*(?:vat|thuế)\s*\d*\s*%?/gi, ' ');
+
+      const master = warehouseDB.getMasterData(activeWarehouseId || null);
+      const segs = this._parseQtyItemSegments(cleanForParse);
+      if (segs.length) {
+        const lines = [];
+        const exactItemsForVoucher = [];
+        let grandTotal = 0;
+        let allExact = true;
+
+        for (const seg of segs) {
+          const matches = this._searchProductsLocal(master.products, seg.itemText);
+          if (!matches.length) {
+            allExact = false;
+            lines.push(`• **${seg.itemText}** (SL: ${this._fmtQty(seg.qty)}): Không tìm thấy mã phù hợp trong danh mục kho.`);
+          } else if (matches.length === 1) {
+            const p = matches[0];
+            const price = Number(p.default_import_price || 0);
+            const sub = seg.qty * price;
+            grandTotal += sub;
+            exactItemsForVoucher.push({
+              product_id: p.id, code: p.code, name: p.name,
+              unit_id: p.base_unit_id, unit_name: p.base_unit_name,
+              qty: seg.qty, unit_price: price
+            });
+            lines.push(`• **${p.code} — ${p.name}**: ${this._fmtQty(seg.qty)} ${p.base_unit_name || ''} × ${this._fmtMoney(price)} = **${this._fmtMoney(sub)}** *(Tồn: ${this._fmtQty(p.current_stock)})*`);
+          } else {
+            allExact = false;
+            const top = matches.slice(0, 12);
+            lines.push(`• **"${seg.itemText}"** có **${matches.length} cỡ/loại** trong kho (tính cho SL **${this._fmtQty(seg.qty)}**):`);
+            for (const p of top) {
+              const price = Number(p.default_import_price || 0);
+              lines.push(`   - **${p.code}** | ${p.name}: ${this._fmtQty(seg.qty)} × ${this._fmtMoney(price)} = **${this._fmtMoney(seg.qty * price)}** *(Tồn: ${this._fmtQty(p.current_stock)} ${p.base_unit_name || ''})*`);
+            }
+            if (matches.length > top.length) {
+              lines.push(`   *(...và còn ${matches.length - top.length} cỡ khác — ghi thêm số phi như "10 co PVC 90" để tính đúng 1 món nhé!)*`);
+            }
+          }
+        }
+
+        if (isQuickVoucherCmd && exactItemsForVoucher.length) {
+          const vt = /^nhap|phieu nhap/.test(norm) ? 'PN' : (/^mua/.test(norm) ? 'MH' : 'PX');
+          const vtName = vt === 'PN' ? 'Phiếu Nhập kho' : (vt === 'MH' ? 'Phiếu Mua hàng' : 'Phiếu Xuất kho');
+          const matchedPartner = master.partners.find((pt) => norm.includes(this._normVN(pt.name)));
+          const totalMsg = allExact ? `\n\n💰 **Tổng giá trị tạm tính:** **${this._fmtMoney(grandTotal)}**` : '';
+          return {
+            answer: `Meo~ Quản gia Mimi đã ghép nhanh **${exactItemsForVoucher.length} vật tư** và mở sẵn **${vtName}** ạ:\n\n${lines.join('\n')}${totalMsg}`,
+            action: {
+              type: 'OPEN_VOUCHER', voucher_type: vt,
+              partner_id: matchedPartner ? matchedPartner.id : '',
+              partner_name: matchedPartner ? matchedPartner.name : '',
+              note: 'Lập nhanh bởi Quản gia Mimi',
+              items: exactItemsForVoucher,
+              label: `Mở ${vtName} (${exactItemsForVoucher.length} vật tư)`
+            }
+          };
+        }
+
+        let totalLine = '';
+        if (allExact && exactItemsForVoucher.length > 0) {
+          if (vatRate > 0) {
+            const vatAmt = grandTotal * (vatRate / 100);
+            totalLine = `\n\n• Tiền hàng: **${this._fmtMoney(grandTotal)}**\n• Thuế VAT (${vatRate}%): **${this._fmtMoney(vatAmt)}**\n💰 **TỔNG THANH TOÁN:** **${this._fmtMoney(grandTotal + vatAmt)}**`;
+          } else {
+            totalLine = `\n\n💰 **TỔNG THÀNH TIỀN:** **${this._fmtMoney(grandTotal)}**`;
+          }
+        }
+        const quickAct = (allExact && exactItemsForVoucher.length > 0)
+          ? {
+              type: 'OPEN_VOUCHER', voucher_type: 'PX', partner_id: '',
+              note: 'Xuất nhanh từ bảng tính tiền Quản gia Mimi',
+              items: exactItemsForVoucher,
+              label: `Lập Phiếu Xuất với ${exactItemsForVoucher.length} món này`
+            }
+          : null;
+        return {
+          answer: `Meo~ Quản gia Mimi tính nhanh tức thì theo đơn giá nhập trong kho:\n\n${lines.join('\n')}${totalLine}`,
+          action: quickAct,
+          autoExecute: false
+        };
+      }
+    }
+
+    // 6. BÁO CÁO NHẬP - XUẤT NHANH THEO KỲ (Hôm nay / Tháng này / Tháng trước / Năm nay)
+    if (/(hom nay|thang nay|thang truoc|nam nay|ca nam).*(nhap|xuat|tong hop|bao nhieu tien|tinh hinh)/.test(norm) && !/(top|nhieu nhat|cham luan chuyen|doi|nha cung cap)/.test(norm)) {
+      const period = this._getPeriodRange(norm);
+      const nxt = warehouseDB.getNXTReport({ from_date: period.from, to_date: period.to, warehouse_id: activeWarehouseId || null });
+      const vouchers = warehouseDB.getVouchers({ from_date: period.from, to_date: period.to, warehouse_id: activeWarehouseId || null, limit: 500 });
+      const inAmt = nxt.reduce((s, r) => s + Number(r.in_amt || 0), 0);
+      const outAmt = nxt.reduce((s, r) => s + Number(r.out_amt || 0), 0);
+      const closeAmt = nxt.reduce((s, r) => s + Number(r.close_amt || 0), 0);
+      const pnCnt = vouchers.filter((v) => v.voucher_type === 'PN' || v.voucher_type === 'MH').length;
+      const pxCnt = vouchers.filter((v) => v.voucher_type === 'PX').length;
+      return {
+        answer: `Meo~ **Tóm tắt Nhập – Xuất – Tồn ${period.label}:**\n• **Tổng Nhập kho:** **${this._fmtMoney(inAmt)}** *(${pnCnt} phiếu nhập/mua)*\n• **Tổng Xuất kho:** **${this._fmtMoney(outAmt)}** *(${pxCnt} phiếu xuất)*\n• **Giá trị tồn cuối kỳ:** **${this._fmtMoney(closeAmt)}**\n• **Tổng số chứng từ phát sinh:** **${vouchers.length} phiếu**`,
+        action: { type: 'OPEN_NXT_REPORT', label: 'Mở chi tiết Báo cáo NXT' },
+        autoExecute: false
+      };
+    }
+
+    // 7. TOP VẬT TƯ XUẤT NHIỀU NHẤT / TỒN GIÁ TRỊ CAO / CHẬM LUÂN CHUYỂN
+    if (/(cham luan chuyen|chua xuat|ton lau|khong xuat)/.test(norm)) {
+      const period = this._getPeriodRange(norm);
+      const nxt = warehouseDB.getNXTReport({ from_date: period.from, to_date: period.to, warehouse_id: activeWarehouseId || null });
+      const slow = nxt.filter((r) => Number(r.close_qty) > 0 && Number(r.out_qty) === 0).sort((a, b) => Number(b.close_amt) - Number(a.close_amt));
+      if (!slow.length) {
+        return { answer: `Meo~ Trong ${period.label} không có vật tư tồn kho nào bị chậm luân chuyển ạ! ✅`, action: null };
+      }
+      const totalSlow = slow.reduce((s, r) => s + Number(r.close_amt || 0), 0);
+      const lines = slow.slice(0, 15).map((r, i) => `${i + 1}. **${r.code}** — ${r.name}: Tồn **${this._fmtQty(r.close_qty)} ${r.unit_name}** *(Giá trị: **${this._fmtMoney(r.close_amt)}**)*`);
+      return {
+        answer: `Meo~ **Hàng tồn chậm luân chuyển (${period.label})** — tổng **${slow.length} mã** (${this._fmtMoney(totalSlow)}):\n\n${lines.join('\n')}`,
+        action: null
+      };
+    }
+
+    if (/(top|nhieu nhat|cao nhat).*(xuat|vat tu|ton)/.test(norm) || /(xuat nhieu nhat|ton nhieu tien nhat|ton cao nhat)/.test(norm)) {
+      const period = this._getPeriodRange(norm);
+      const nxt = warehouseDB.getNXTReport({ from_date: period.from, to_date: period.to, warehouse_id: activeWarehouseId || null });
+      const byStock = /(ton nhieu|ton cao|gia tri cao)/.test(norm);
+      if (byStock) {
+        const top = nxt.filter((r) => Number(r.close_amt) > 0).sort((a, b) => Number(b.close_amt) - Number(a.close_amt)).slice(0, 10);
+        if (!top.length) return { answer: 'Meo~ Hiện kho chưa có tồn kho có giá trị ạ.', action: null };
+        const lines = top.map((r, i) => `${i + 1}. **${r.code}** — ${r.name}: Tồn **${this._fmtQty(r.close_qty)} ${r.unit_name}** = **${this._fmtMoney(r.close_amt)}**`);
+        return { answer: `Meo~ **Top 10 vật tư tồn giá trị cao nhất hiện tại:**\n\n${lines.join('\n')}`, action: null };
+      } else {
+        const top = nxt.filter((r) => Number(r.out_qty) > 0).sort((a, b) => Number(b.out_amt) - Number(a.out_amt)).slice(0, 10);
+        if (!top.length) return { answer: `Meo~ Trong ${period.label} chưa có phát sinh xuất kho nào ạ.`, action: null };
+        const lines = top.map((r, i) => `${i + 1}. **${r.code}** — ${r.name}: Đã xuất **${this._fmtQty(r.out_qty)} ${r.unit_name}** *(Trị giá: **${this._fmtMoney(r.out_amt)}**)*`);
+        return { answer: `Meo~ **Top vật tư xuất nhiều nhất ${period.label}:**\n\n${lines.join('\n')}`, action: null };
+      }
+    }
+
+    // 8. THỐNG KÊ THEO ĐỘI THI CÔNG / NHÀ CUNG CẤP
+    if (/(doi nao|bo phan nao|nha cung cap nao|ncc nao|xuat cho doi|mua cua ncc)/.test(norm)) {
+      const period = this._getPeriodRange(norm);
+      const isSupplier = /(nha cung cap|ncc|mua cua)/.test(norm);
+      const vType = isSupplier ? 'PN' : 'PX';
+      const vouchers = warehouseDB.getVouchers({ voucher_type: vType, from_date: period.from, to_date: period.to, warehouse_id: activeWarehouseId || null, limit: 500 });
+      if (!vouchers.length) {
+        return { answer: `Meo~ Trong ${period.label} chưa có chứng từ ${isSupplier ? 'nhập từ Nhà cung cấp' : 'xuất cho Đội thi công'} nào ạ.`, action: null };
+      }
+      const byPartner = {};
+      for (const v of vouchers) {
+        const name = v.partner_name || '(Chưa chọn đối tượng)';
+        if (!byPartner[name]) byPartner[name] = { name, count: 0, total: 0 };
+        byPartner[name].count += 1;
+        byPartner[name].total += Number(v.total_amount || 0);
+      }
+      const ranked = Object.values(byPartner).sort((a, b) => b.total - a.total);
+      const lines = ranked.slice(0, 10).map((r, i) => `${i + 1}. **${r.name}**: **${this._fmtMoney(r.total)}** *(${r.count} phiếu)*`);
+      return {
+        answer: `Meo~ **Thống kê ${isSupplier ? 'nhập hàng theo Nhà cung cấp' : 'xuất vật tư theo Đội / Bộ phận'} (${period.label}):**\n\n${lines.join('\n')}`,
+        action: { type: 'OPEN_VOUCHER_LIST', voucher_type: vType, label: `Mở danh sách phiếu ${vType}` },
+        autoExecute: false
+      };
+    }
+
+    // 9. CHỨNG TỪ GẦN ĐÂY / HÔM NAY CÓ MẤY PHIẾU
+    if (/(chung tu gan day|xuat kho gan day|phieu gan day|phieu gan nhat|hom nay co may phieu)/.test(norm)) {
+      const isToday = /hom nay/.test(norm);
+      const period = this._getPeriodRange(norm);
+      const vType = /xuat kho/.test(norm) ? 'PX' : (/nhap kho/.test(norm) ? 'PN' : undefined);
+      const vouchers = warehouseDB.getVouchers({
+        voucher_type: vType,
+        from_date: isToday ? period.from : undefined,
+        to_date: isToday ? period.to : undefined,
+        warehouse_id: activeWarehouseId || null,
+        limit: 10
+      });
+      if (!vouchers.length) {
+        return { answer: `Meo~ ${isToday ? 'Hôm nay' : 'Hiện tại'} chưa có chứng từ nào phát sinh ạ.`, action: null };
+      }
+      const total = vouchers.reduce((s, v) => s + Number(v.total_amount || 0), 0);
+      const lines = vouchers.map((v) => `• **${v.voucher_no}** (${v.voucher_date}) — ${v.partner_name || 'Nội bộ'}: **${this._fmtMoney(v.total_amount)}** ${v.note ? `*(${v.note})*` : ''}`);
+      return {
+        answer: `Meo~ **${vouchers.length} chứng từ ${isToday ? 'hôm nay' : 'gần đây nhất'}** (Tổng: **${this._fmtMoney(total)}**):\n\n${lines.join('\n')}`,
+        action: { type: 'OPEN_VOUCHER_LIST', voucher_type: vType || '', label: 'Mở Danh sách Chứng từ' },
+        autoExecute: false
+      };
+    }
+
+    // 10. VẬT TƯ SẮP HẾT / TỔNG TỒN KHO / TRA ĐƠN GIÁ / KIỂM ĐẾM THEO TỪ KHÓA
+    if (/(vat tu nao.*sap het|sap het|duoi.*toi thieu|can mua bo sung)/.test(norm)) {
+      const master = warehouseDB.getMasterData(activeWarehouseId || null);
+      const low = master.products.filter((p) => Number(p.min_stock || 0) > 0 && Number(p.current_stock || 0) < Number(p.min_stock || 0));
+      if (!low.length) {
+        return { answer: 'Meo~ Tin vui! Hiện tại **không có vật tư nào** dưới mức tồn tối thiểu trong kho ạ! ✅', action: null };
+      }
+      const list = low.slice(0, 20).map((p) => `• **${p.code}** — ${p.name}: Tồn **${this._fmtQty(p.current_stock)}** / Tối thiểu ${this._fmtQty(p.min_stock)} ${p.base_unit_name || ''}`).join('\n');
+      return {
+        answer: `Meo~ Hiện có **${low.length} mã vật tư** đang dưới mức tồn tối thiểu:\n\n${list}${low.length > 20 ? `\n*(...và ${low.length - 20} mã khác)*` : ''}`,
+        action: { type: 'OPEN_LOW_STOCK', label: 'Mở Báo cáo Vật tư sắp hết' },
+        autoExecute: false
+      };
+    }
+
+    if (/(tong ton kho|tong gia tri ton|kho co bao nhieu ma|thong ke kho|kiem dem toan bo)/.test(norm)) {
+      const master = warehouseDB.getMasterData(activeWarehouseId || null);
+      const year = new Date().getFullYear();
+      const dash = warehouseDB.getDashboardSummary(year, activeWarehouseId || null);
+      const groupCounts = {};
+      for (const p of master.products) {
+        const g = p.group_name || 'Chưa phân nhóm';
+        groupCounts[g] = (groupCounts[g] || 0) + 1;
+      }
+      const grpLines = Object.entries(groupCounts).map(([g, c]) => `• **${g}**: ${c} mã`).join('\n');
+      return {
+        answer: `Meo~ Quản gia Mimi báo cáo nhanh tức thì:\n• **Tổng số mã vật tư:** **${dash.kpi.total_products} mã**\n• **Tổng giá trị tồn kho:** **${this._fmtMoney(dash.kpi.total_inventory_value)}**\n• **Vật tư dưới tồn tối thiểu:** **${dash.kpi.low_stock_count} mã**\n\n**Phân theo nhóm hàng:**\n${grpLines}`,
+        action: null
+      };
+    }
+
+    if (/(gia.*bao nhieu|don gia|bao gia)/.test(norm)) {
+      const master = warehouseDB.getMasterData(activeWarehouseId || null);
+      const matches = this._searchProductsLocal(master.products, question);
+      if (matches.length) {
+        const lines = matches.slice(0, 15).map((p) => `• **${p.code}** — ${p.name}: **${this._fmtMoney(p.default_import_price)}** / ${p.base_unit_name || ''} *(Tồn: ${this._fmtQty(p.current_stock)})*`);
+        return {
+          answer: `Meo~ Bảng đơn giá nhập hiện tại trong kho (**${matches.length} mã khớp**):\n\n${lines.join('\n')}${matches.length > 15 ? `\n*(...và ${matches.length - 15} mã khác)*` : ''}`,
+          action: null
+        };
+      }
+    }
+
+    if (/(co bao nhieu|bao nhieu loai|ton.*con bao nhieu|con bao nhieu|kiem dem|kiem tra ton|tra ton|ton kho)/.test(norm)) {
+      const master = warehouseDB.getMasterData(activeWarehouseId || null);
+      const matches = this._searchProductsLocal(master.products, question);
+      if (matches.length) {
+        const totalQty = matches.reduce((s, p) => s + Number(p.current_stock || 0), 0);
+        const totalVal = matches.reduce((s, p) => s + Number(p.current_stock || 0) * Number(p.default_import_price || 0), 0);
+        const inStockCount = matches.filter((p) => Number(p.current_stock || 0) > 0).length;
+        const showList = matches.slice(0, 25).map((p) => `• **${p.code}** | ${p.name}: Tồn **${this._fmtQty(p.current_stock)} ${p.base_unit_name || ''}** *(Đơn giá: ${this._fmtMoney(p.default_import_price)})*`).join('\n');
+        const moreNote = matches.length > 25 ? `\n*(...và còn ${matches.length - 25} mã khác — thêm số phi để lọc gọn hơn nhé!)*` : '';
+        return {
+          answer: `Meo~ Quản gia Mimi kiểm đếm nhanh tức thì trong kho:\n• Tìm thấy chính xác **${matches.length} loại/mã vật tư** *(trong đó ${inStockCount} mã đang còn tồn)*\n• Tổng số lượng tồn: **${this._fmtQty(totalQty)}** | Ước tính giá trị: **${this._fmtMoney(totalVal)}**\n\n${showList}${moreNote}`,
+          action: null
+        };
+      }
+    }
+
     return null;
   }
 
   async askWarehouseQuestion(warehouseDB, activeWarehouseId, question) {
-    const fast = this._tryLocalFastCommand(question);
-    if (fast) return { answer: fast.answer, modelUsed: 'Quản gia Mimi (Tức thì)', action: fast.action };
+    const fast = this._tryLocalFastCommand(question, warehouseDB, activeWarehouseId);
+    if (fast) return { answer: fast.answer, modelUsed: 'Quản gia Mimi (Tính nhanh offline)', action: fast.action || null, autoExecute: fast.autoExecute !== false };
     const cfg = this.loadConfig();
     const ctx = this._buildWarehouseContext(warehouseDB, activeWarehouseId, question);
     const systemInstruction = [

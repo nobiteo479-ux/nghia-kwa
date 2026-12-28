@@ -2435,7 +2435,7 @@ async function openAiAssistantModal(tab = null, silent = false) {
         <button type="button" class="btn-mini" onclick="askAiQuick('Mở báo cáo vật tư sắp hết dưới mức tồn tối thiểu giúp anh')">📉 Mở BC vật tư sắp hết</button>
         <button type="button" class="btn-mini" onclick="askAiQuick('Mở báo cáo tổng hợp nhập xuất tồn tháng này')">📊 Mở báo cáo NXT</button>
         <button type="button" class="btn-mini" onclick="askAiQuick('Tính tiền 10 co PVC 90 giúp anh')">🧮 Tính tiền 10 co PVC 90</button>
-        <button type="button" class="btn-mini" onclick="askAiQuick('Mở phiếu xuất kho nhanh giúp anh')">📤 Lập phiếu xuất nhanh</button>
+        <button type="button" class="btn-mini" onclick="askAiQuick('Mimi làm được gì?')">✨ Mimi làm được gì?</button>
       </div>
       <div id="aiChatBox" style="max-height:300px;overflow-y:auto;padding:8px;background:#fff;border:1px solid #e2e8f0;border-radius:6px;margin-bottom:10px">${historyHtml}</div>
       <div style="display:flex;gap:8px">
@@ -2535,7 +2535,7 @@ async function sendAiQuestionUI() {
     const res = await callApi(window.api.aiAsk({ warehouseId: state.activeWarehouseId || null, question: q }));
     aiChatHistory.push({ role: 'ai', text: res.answer, model: res.modelUsed, action: res.action || null });
     setMimiState('excited', res.action ? `Dạ, Quản gia Mimi mở ngay: ${res.action.label}! ⚡` : 'Quản gia Mimi tra xong rồi ạ! 🐱✨');
-    if (res.action) {
+    if (res.action && res.autoExecute !== false) {
       const pendingAct = res.action;
       setTimeout(() => executeMimiAction(pendingAct), 650);
     }
@@ -2753,8 +2753,206 @@ const MIMI_SPRITES = {
   whisker: 'assets/mimi/mimi_whisker.png',
   ball: 'assets/mimi/mimi_ball.png',
   excited: 'assets/mimi/mimi_idle.png',
-  thinking: 'assets/mimi/mimi_whisker.png'
+  thinking: 'assets/mimi/mimi_whisker.png',
+  tet: 'assets/mimi/mimi_tet.png',
+  midautumn: 'assets/mimi/mimi_midautumn.png',
+  national: 'assets/mimi/mimi_national.png',
+  noel: 'assets/mimi/mimi_noel.png'
 };
+
+// Lịch Lễ Hội Việt Nam (Dương lịch + Âm lịch 2025–2035) để Quản gia Mimi tự đổi trang phục & chúc mừng
+const VN_LUNAR_HOLIDAYS = {
+  // Mùng 1 Tết Nguyên Đán (YYYY-MM-DD)
+  tet: {
+    2025: '2025-01-29', 2026: '2026-02-17', 2027: '2027-02-06', 2028: '2028-01-26',
+    2029: '2029-02-13', 2030: '2030-02-03', 2031: '2031-01-23', 2032: '2032-02-11',
+    2033: '2033-01-31', 2034: '2034-02-19', 2035: '2035-02-08'
+  },
+  // Giỗ Tổ Hùng Vương 10/3 Âm lịch
+  hungvuong: {
+    2025: '2025-04-07', 2026: '2026-04-26', 2027: '2027-04-16', 2028: '2028-04-04',
+    2029: '2029-04-23', 2030: '2030-04-12', 2031: '2031-04-02', 2032: '2032-04-20',
+    2033: '2033-04-09', 2034: '2034-04-28', 2035: '2035-04-17'
+  },
+  // Tết Trung Thu 15/8 Âm lịch
+  trungthu: {
+    2025: '2025-10-06', 2026: '2026-09-25', 2027: '2027-09-15', 2028: '2028-10-03',
+    2029: '2029-09-22', 2030: '2030-09-12', 2031: '2031-10-01', 2032: '2032-09-19',
+    2033: '2033-09-08', 2034: '2034-09-27', 2035: '2035-09-16'
+  }
+};
+
+function _daysDiff(dateA, isoB) {
+  if (!isoB) return 999;
+  const b = new Date(isoB + 'T00:00:00');
+  const a = new Date(dateA.getFullYear(), dateA.getMonth(), dateA.getDate());
+  return Math.round((a - b) / 86400000);
+}
+
+function getActiveVnHoliday(now = new Date()) {
+  let override = 'auto';
+  try { override = localStorage.getItem('nghia_kwa_mimi_costume') || 'auto'; } catch {}
+
+  const presets = {
+    tet: {
+      id: 'tet', name: 'Tết Nguyên Đán', sprite: 'tet', fx: '🧧', badge: '🧧 Tết',
+      wishes: [
+        '🧧 Chúc Mừng Năm Mới! Quản gia Mimi chúc Xí nghiệp An Khang – Thịnh Vượng – Vạn Sự Như Ý!',
+        '🌸 Meo~ Mặc áo dài đỏ cầm lì xì trực kho, chúc năm mới kho luôn đủ đầy, suôn sẻ cả năm!'
+      ]
+    },
+    midautumn: {
+      id: 'midautumn', name: 'Tết Trung Thu', sprite: 'midautumn', fx: '🏮', badge: '🏮 Trung Thu',
+      wishes: [
+        '🏮 Chúc Tết Trung Thu vui vẻ, đầm ấm bên gia đình nhé! Quản gia Mimi đang rước đèn ông sao đây~',
+        '🥮 Meo~ Rằm tháng 8 trăng tròn, chúc anh chị em Xí nghiệp Trung Thu ngọt ngào hạnh phúc!'
+      ]
+    },
+    national: {
+      id: 'national', name: 'Lễ Quốc Khánh & 30/4', sprite: 'national', fx: '🇻🇳', badge: '🇻🇳 Lễ VN',
+      wishes: [
+        '🇻🇳 Chào mừng Ngày Lễ Lớn của dân tộc! Quản gia Mimi mặc áo cờ đỏ sao vàng trực kho đây ạ!',
+        '⭐ Chúc anh chị em kỳ nghỉ lễ thật vui vẻ, bình an và tràn đầy năng lượng!'
+      ]
+    },
+    noel: {
+      id: 'noel', name: 'Giáng Sinh (Noel)', sprite: 'noel', fx: '🎄', badge: '🎄 Noel',
+      wishes: [
+        '🎄 Giáng Sinh An Lành! Quản gia Mimi mang hộp quà Noel đến chúc bạn thật nhiều niềm vui!',
+        '❄️ Meo~ Merry Christmas! Chúc Xí nghiệp mùa Noel ấm áp và một năm mới rực rỡ!'
+      ]
+    }
+  };
+
+  if (override === 'default') return null;
+  if (presets[override]) return presets[override];
+
+  // Chế độ TỰ ĐỘNG theo lịch lễ hội Việt Nam (Dương lịch + Âm lịch)
+  const y = now.getFullYear();
+  const m = now.getMonth() + 1;
+  const d = now.getDate();
+
+  // Tết Nguyên Đán (từ 27 Tết đến Mùng 6 Tết: diff từ -4 đến +5)
+  const diffTet = _daysDiff(now, VN_LUNAR_HOLIDAYS.tet[y]);
+  if (diffTet >= -4 && diffTet <= 5) return presets.tet;
+
+  // Tết Dương Lịch (31/12 – 02/01)
+  if ((m === 12 && d === 31) || (m === 1 && d <= 2)) {
+    return {
+      ...presets.tet,
+      name: 'Tết Dương Lịch',
+      badge: '🎆 Năm Mới',
+      wishes: [
+        `🎆 Chúc Mừng Năm Mới ${m === 12 ? y + 1 : y}! Quản gia Mimi chúc cả Xí nghiệp một năm thuận lợi, thành công!`,
+        '🧧 Khai xuân rực rỡ, xuất nhập kho hanh thông, số liệu chuẩn 100% ạ!'
+      ]
+    };
+  }
+
+  // Giỗ Tổ Hùng Vương (10/3 Âm lịch, ±1 ngày)
+  const diffHV = _daysDiff(now, VN_LUNAR_HOLIDAYS.hungvuong[y]);
+  if (diffHV >= -1 && diffHV <= 1) {
+    return {
+      ...presets.national,
+      name: 'Giỗ Tổ Hùng Vương (10/3 ÂL)',
+      badge: '🇻🇳 Giỗ Tổ',
+      wishes: [
+        '🇻🇳 Dù ai đi ngược về xuôi, nhớ ngày Giỗ Tổ mùng mười tháng ba! Chúc bạn kỳ nghỉ lễ bình an ạ!'
+      ]
+    };
+  }
+
+  // 30/4 - 1/5 (29/04 – 02/05)
+  if ((m === 4 && d >= 29) || (m === 5 && d <= 2)) {
+    return {
+      ...presets.national,
+      name: 'Lễ 30/4 & Quốc tế Lao động 1/5',
+      badge: '🇻🇳 30/4 - 1/5',
+      wishes: [
+        '🇻🇳 Chào mừng ngày Giải phóng Miền Nam 30/4 & Quốc tế Lao động 1/5! Chúc anh chị em nghỉ lễ vui vẻ!'
+      ]
+    };
+  }
+
+  // Tết Trung Thu (13/8 – 16/8 Âm lịch: diff từ -2 đến +1)
+  const diffTT = _daysDiff(now, VN_LUNAR_HOLIDAYS.trungthu[y]);
+  if (diffTT >= -2 && diffTT <= 1) return presets.midautumn;
+
+  // Quốc Khánh 2/9 (01/09 – 03/09)
+  if (m === 9 && d >= 1 && d <= 3) {
+    return {
+      ...presets.national,
+      name: 'Quốc Khánh 2/9',
+      badge: '🇻🇳 2/9',
+      wishes: [
+        '🇻🇳 Chúc Mừng Ngày Quốc Khánh 2/9! Quản gia Mimi tự hào mặc áo cờ đỏ sao vàng trực kho ạ!'
+      ]
+    };
+  }
+
+  // Quốc tế Phụ nữ 8/3 & Phụ nữ Việt Nam 20/10
+  if ((m === 3 && d === 8) || (m === 10 && d === 20)) {
+    const label = m === 3 ? '8/3 Quốc tế Phụ nữ' : '20/10 Phụ nữ Việt Nam';
+    return {
+      id: 'women', name: label, sprite: 'idle', fx: '💐', badge: `💐 ${m === 3 ? '8/3' : '20/10'}`,
+      wishes: [
+        `💐 Chúc mừng ngày ${label}! Quản gia Mimi chúc các chị em Xí nghiệp luôn xinh đẹp, rạng rỡ và hạnh phúc!`
+      ]
+    };
+  }
+
+  // Ngày Nhà giáo Việt Nam 20/11
+  if (m === 11 && d === 20) {
+    return {
+      id: 'teacher', name: 'Ngày Nhà giáo VN 20/11', sprite: 'idle', fx: '💐', badge: '💐 20/11',
+      wishes: ['💐 Chúc mừng Ngày Nhà giáo Việt Nam 20/11 thật nhiều sức khỏe và niềm vui ạ!']
+    };
+  }
+
+  // Lễ Giáng Sinh Noel (22/12 – 26/12)
+  if (m === 12 && d >= 22 && d <= 26) return presets.noel;
+
+  return null;
+}
+
+function openMimiWardrobeModal() {
+  let current = 'auto';
+  try { current = localStorage.getItem('nghia_kwa_mimi_costume') || 'auto'; } catch {}
+  const activeHol = getActiveVnHoliday();
+  const card = (id, img, title, sub) => `
+    <button type="button" onclick="selectMimiCostume('${id}')" style="display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px;border-radius:10px;border:2px solid ${current === id ? '#7c3aed' : '#cbd5e1'};background:${current === id ? '#f5f3ff' : '#fff'};cursor:pointer;text-align:center">
+      <img src="${img}" style="width:74px;height:74px;object-fit:contain"/>
+      <div style="font-weight:700;font-size:13px;color:#1e293b">${title}</div>
+      <div style="font-size:11.5px;color:#64748b">${sub}</div>
+    </button>
+  `;
+  openModal('👘 Tủ đồ Lễ hội Việt Nam của Quản gia Mimi', `
+    <div style="background:#f5f3ff;border:1px solid #ddd6fe;color:#4c1d95;padding:9px 12px;border-radius:6px;font-size:12.5px;margin-bottom:12px">
+      Chế độ <b>Tự động theo lịch lễ VN</b> sẽ tự nhận diện <b>Tết Dương Lịch, Tết Nguyên Đán, 8/3, Giỗ Tổ Hùng Vương 10/3 ÂL, 30/4–1/5, Trung Thu 15/8 ÂL, Quốc Khánh 2/9, 20/10, 20/11 và Noel</b> để tự thay trang phục & chúc mừng! Bạn cũng có thể bấm mặc thử ngay bên dưới:
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">
+      ${card('auto', 'assets/mimi/mimi_idle.png', '✨ Tự động theo lịch VN', activeHol ? `Hôm nay: ${activeHol.name}` : 'Ngày thường mặc Vest')}
+      ${card('default', 'assets/mimi/mimi_idle.png', '👔 Vest Thủ Kho', 'Trang phục mặc định')}
+      ${card('tet', 'assets/mimi/mimi_tet.png', '🧧 Áo Dài Tết', 'Tết Nguyên Đán & 1/1')}
+      ${card('midautumn', 'assets/mimi/mimi_midautumn.png', '🏮 Đèn Ông Sao', 'Tết Trung Thu 15/8 ÂL')}
+      ${card('national', 'assets/mimi/mimi_national.png', '🇻🇳 Cờ Đỏ Sao Vàng', '30/4, 2/9 & Giỗ Tổ 10/3')}
+      ${card('noel', 'assets/mimi/mimi_noel.png', '🎄 Giáng Sinh Noel', 'Noel 24–25/12')}
+    </div>
+  `, `<button class="btn btn-secondary" onclick="closeModal()">Đóng</button>`);
+}
+
+function selectMimiCostume(id) {
+  try { localStorage.setItem('nghia_kwa_mimi_costume', id); } catch {}
+  closeModal();
+  const hol = getActiveVnHoliday();
+  if (hol) {
+    setMimiState('idle', hol.wishes[0], 6500);
+    showToast(`👘 Quản gia Mimi đã mặc trang phục: ${hol.name}!`);
+  } else {
+    setMimiState('excited', 'Quản gia Mimi đã thay lại bộ Vest thủ kho lịch lãm rồi ạ! 👔', 4500);
+    showToast('👔 Quản gia Mimi đã chuyển về trang phục mặc định!');
+  }
+}
 
 const MIMI_FX = {
   idle: '',
@@ -2802,9 +3000,17 @@ function setMimiState(mode = 'idle', customSpeech = null, bubbleDurationMs = 520
   if (!wrap || !img || !widget || widget.classList.contains('hidden')) return;
 
   mimiCurrentState = mode;
-  img.src = MIMI_SPRITES[mode] || MIMI_SPRITES.idle;
-  if (fx) fx.textContent = MIMI_FX[mode] || '';
+  const hol = getActiveVnHoliday();
+  const useHolidaySprite = hol && (mode === 'idle' || mode === 'excited') && MIMI_SPRITES[hol.sprite];
+  img.src = useHolidaySprite ? MIMI_SPRITES[hol.sprite] : (MIMI_SPRITES[mode] || MIMI_SPRITES.idle);
+  if (fx) fx.textContent = (useHolidaySprite && hol.fx) ? hol.fx : (MIMI_FX[mode] || '');
   wrap.className = `mimi-sprite-wrap mimi-state-${mode}`;
+  const tagEl = document.getElementById('mimiNameTag');
+  if (tagEl) {
+    tagEl.innerHTML = hol
+      ? `<span class="mimi-dot"></span> Quản gia Mimi · ${hol.badge}`
+      : '<span class="mimi-dot"></span> Quản gia Mimi';
+  }
 
   if (customSpeech && !widget.classList.contains('mimi-minimized')) {
     showMimiBubble(customSpeech, bubbleDurationMs);
@@ -2954,7 +3160,11 @@ function initMimiPet() {
     });
   }
 
-  setMimiState('idle', 'Meo~ Quản gia Mimi đã vào ca trực kho rồi ạ! 🐱', 4500);
+  const activeHol = getActiveVnHoliday();
+  const initGreeting = activeHol
+    ? activeHol.wishes[Math.floor(Math.random() * activeHol.wishes.length)]
+    : 'Meo~ Quản gia Mimi đã vào ca trực kho rồi ạ! 🐱';
+  setMimiState('idle', initGreeting, activeHol ? 6500 : 4500);
   scheduleMimiIdleLoop(7500);
 }
 
