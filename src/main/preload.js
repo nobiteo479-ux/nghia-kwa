@@ -43,6 +43,7 @@ contextBridge.exposeInMainWorld('api', {
   saveWarehouse: (w) => ipcRenderer.invoke('master:saveWarehouse', w),
   saveLocation: (l) => ipcRenderer.invoke('master:saveLocation', l),
   saveUnit: (u) => ipcRenderer.invoke('master:saveUnit', u),
+  deleteUnit: (id) => ipcRenderer.invoke('master:deleteUnit', id),
   saveGroup: (g) => ipcRenderer.invoke('master:saveGroup', g),
 
   // Chứng từ & Tính giá vốn

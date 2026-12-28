@@ -55,6 +55,12 @@ class WarehouseDB {
     if (!compCols.includes('default_print_template')) {
       this.db.exec("ALTER TABLE company_info ADD COLUMN default_print_template TEXT DEFAULT 'A4_FULL'");
     }
+    // v2.0.5: Đổi tên ĐVT mặc định 'Cây (4m)' -> 'Cây' và bổ sung 'Cuộn' nếu chưa có
+    this.db.prepare("UPDATE units SET name = 'Cây' WHERE code = 'CAY' AND name = 'Cây (4m)'").run();
+    const hasCuon = this.db.prepare("SELECT id FROM units WHERE UPPER(code) = 'CUON' OR LOWER(name) = 'cuộn'").get();
+    if (!hasCuon) {
+      this.db.prepare("INSERT OR IGNORE INTO units (code, name) VALUES ('CUON', 'Cuộn')").run();
+    }
   }
 
   _seedDefaults() {
@@ -85,7 +91,7 @@ class WarehouseDB {
     const unitCount = this.db.prepare('SELECT COUNT(*) AS c FROM units').get().c;
     if (unitCount === 0) {
       const ins = this.db.prepare('INSERT INTO units (code, name) VALUES (?, ?)');
-      [['CAI', 'Cái'], ['MET', 'Mét'], ['CAY', 'Cây (4m)'], ['BO', 'Bộ'], ['THUNG', 'Thùng'], ['KG', 'Kg'], ['LIT', 'Lít']].forEach(
+      [['CAI', 'Cái'], ['MET', 'Mét'], ['CAY', 'Cây'], ['CUON', 'Cuộn'], ['BO', 'Bộ'], ['THUNG', 'Thùng'], ['KG', 'Kg'], ['LIT', 'Lít']].forEach(
         ([c, n]) => ins.run(c, n)
       );
     }
@@ -380,7 +386,34 @@ class WarehouseDB {
   }
 
   saveUnit(u) {
-    return this.db.prepare('INSERT INTO units (code, name) VALUES (@code, @name)').run(u).lastInsertRowid;
+    const code = String(u.code || '').trim().toUpperCase();
+    const name = String(u.name || '').trim();
+    if (!code || !name) throw new Error('Vui lòng nhập đủ Mã và Tên đơn vị tính!');
+    if (u.id) {
+      this.db.prepare('UPDATE units SET code = ?, name = ? WHERE id = ?').run(code, name, Number(u.id));
+      return Number(u.id);
+    }
+    return this.db.prepare('INSERT INTO units (code, name) VALUES (?, ?)').run(code, name).lastInsertRowid;
+  }
+
+  deleteUnit(id) {
+    const uid = Number(id);
+    const inProd = this.db.prepare('SELECT COUNT(*) AS c FROM products WHERE base_unit_id = ?').get(uid).c;
+    const inConv = this.db.prepare('SELECT COUNT(*) AS c FROM product_unit_conversions WHERE unit_id = ?').get(uid).c;
+    const inVoucher = this.db.prepare('SELECT COUNT(*) AS c FROM voucher_items WHERE unit_id = ?').get(uid).c;
+    if (inProd > 0 || inConv > 0 || inVoucher > 0) {
+      throw new Error('Không thể xóa ĐVT này vì đang được sử dụng bởi hàng hóa hoặc chứng từ!');
+    }
+    this.db.prepare('DELETE FROM units WHERE id = ?').run(uid);
+    return true;
+  }
+
+  updateProductPrices(id, importPrice, exportPrice, username = 'admin') {
+    this.db.prepare(
+      'UPDATE products SET default_import_price = ?, default_export_price = ? WHERE id = ?'
+    ).run(Number(importPrice || 0), Number(exportPrice || 0), Number(id));
+    this.logAction(username, 'UPDATE_PRICE', 'products', id, `Giá nhập: ${importPrice}, Giá bán: ${exportPrice}`);
+    return true;
   }
 
   saveGroup(g) {

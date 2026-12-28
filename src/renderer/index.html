@@ -84,6 +84,12 @@
         <button class="nav-item" data-mod="inventory" onclick="switchModule('inventory')">🏛️ Tồn Kho</button>
         <button class="nav-item" data-mod="reports" onclick="switchModule('reports')">📈 Báo Cáo</button>
       </nav>
+      <div class="sidebar-fun-wrap">
+        <button type="button" class="btn-tired-fun" onclick="openTiredFunModal()" title="Bấm vào đây để nạp năng lượng!">
+          <span class="tired-icon">☕</span>
+          <span>Khi bạn mệt mỏi<br/>hãy bấm vào đây</span>
+        </button>
+      </div>
       <div class="sidebar-shortcuts">
         <div><b>Phím tắt nhanh</b></div>
         <div><code>F2</code> Nhập kho</div>
@@ -97,8 +103,11 @@
     <div class="main-area">
       <header class="top-header">
         <div class="company-bar">
-          <div>
-            <h1 id="hdrCompanyName">Công ty CP Cấp nước Kiến Tường - Xí nghiệp Cấp nước Mộc Hóa</h1>
+          <div class="company-info-clickable" onclick="openCompanyModal()" title="Bấm để sửa Tên công ty, Số điện thoại, Địa chỉ">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <h1 id="hdrCompanyName">Công ty CP Cấp nước Kiến Tường - Xí nghiệp Cấp nước Mộc Hóa</h1>
+              <button type="button" class="btn-edit-company" onclick="event.stopPropagation();openCompanyModal()">✏️ Sửa</button>
+            </div>
             <div class="company-sub" id="hdrCompanySub">Đang tải thông tin đơn vị...</div>
           </div>
           <div class="user-bar">

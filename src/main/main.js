@@ -226,6 +226,7 @@ function registerIpcHandlers() {
   });
   safeHandle('master:saveLocation', (l) => db.saveLocation(l, currentUsername()));
   safeHandle('master:saveUnit', (u) => db.saveUnit(u));
+  safeHandle('master:deleteUnit', (id) => db.deleteUnit(id));
   safeHandle('master:saveGroup', (g) => db.saveGroup(g));
 
   // Chứng từ & Tính giá vốn
@@ -257,12 +258,12 @@ function registerIpcHandlers() {
 
   safeHandle('excel:importProducts', async () => {
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-      title: 'Chọn file Excel Danh mục Hàng hóa (Mã, Tên, ĐVT, Nhóm, Min, Max, Giá nhập)',
-      filters: [{ name: 'Excel Workbook', extensions: ['xlsx'] }],
+      title: 'Chọn file Excel Danh mục / Bảng giá Vật tư (.xlsx, .xls)',
+      filters: [{ name: 'Excel Workbook', extensions: ['xlsx', 'xls'] }],
       properties: ['openFile']
     });
     if (canceled || !filePaths.length) return null;
-    return importProductsFromExcel(filePaths[0], db);
+    return importProductsFromExcel(filePaths[0], db, 'admin');
   });
 
   safeHandle('app:printCurrent', async (options = {}) => {

@@ -295,7 +295,7 @@ function renderCatalog(ws) {
       </div>
       <div class="right-reports">
         <div class="zone-title">Danh mục khác & Mã vạch</div>
-        <button class="report-link" onclick="openUnitOrGroupModal('unit')">Danh mục Đơn vị tính</button>
+        <button class="report-link" onclick="openUnitsList()">Danh mục Đơn vị tính</button>
         <button class="report-link" onclick="openLocationsList()">Danh mục Vị trí kho</button>
         <button class="report-link" onclick="openRenameCodeModal()">Đổi mã Hàng hóa</button>
         <button class="report-link" onclick="openBarcodePrintModal()">🏷️ In tem nhãn Barcode vật tư</button>
@@ -651,12 +651,15 @@ async function deleteVoucherUI(id, type, title) {
   loadVoucherListData(type, title);
 }
 
-// ===== XEM TRƯỚC & CHỌN NHIỀU KIỂU MẪU IN =====
+// ===== XEM TRƯỚC, CHỈNH SỬA TRỰC TIẾP & CHỌN NHIỀU KIỂU MẪU IN =====
 let currentPrintVoucherData = null;
+let printEditEnabled = true;
+
 async function openPrintPreviewModal(voucherId) {
   currentPrintVoucherData = await callApi(window.api.getVoucherDetail(voucherId));
+  printEditEnabled = true;
   const defTpl = state.company?.default_print_template || 'A4_FULL';
-  openModal(`Xem trước & Chọn mẫu in — ${currentPrintVoucherData.header.voucher_no}`, `
+  openModal(`Xem trước & Chỉnh sửa trước khi in — ${currentPrintVoucherData.header.voucher_no}`, `
     <div class="filter-bar">
       <div class="form-group" style="flex:1">
         <label>Chọn kiểu mẫu in</label>
@@ -667,11 +670,28 @@ async function openPrintPreviewModal(voucherId) {
           <option value="K80_THERMAL" ${defTpl === 'K80_THERMAL' ? 'selected' : ''}>4. Bill nhiệt K80 (80mm — In nhanh tại quầy kho)</option>
         </select>
       </div>
+      <button id="btnTogglePrintEdit" class="btn btn-success" onclick="togglePrintEditMode()">✏️ Đang bật sửa trực tiếp</button>
+      <button class="btn btn-secondary" onclick="updatePrintPreview()" title="Đặt lại nội dung gốc của phiếu">🔄 Khôi phục gốc</button>
       <button class="btn btn-primary" onclick="executePrintNow()">🖨️ In ngay</button>
     </div>
-    <div id="printPreviewBox" class="print-preview-frame"></div>
+    <div class="print-edit-hint">💡 <b>Mẹo:</b> Bấm chuột trực tiếp vào bất kỳ dòng chữ nào trên tờ phiếu bên dưới (Tên công ty, Địa chỉ, SĐT, Đối tượng, Tên hàng, Số lượng, Đơn giá, Ghi chú, Người ký...) để sửa nội dung trước khi bấm <b>In ngay</b>.</div>
+    <div id="printPreviewBox" class="print-preview-frame editable-mode" contenteditable="true" spellcheck="false"></div>
   `, `<button class="btn btn-secondary" onclick="closeModal()">Đóng</button>`);
   updatePrintPreview();
+}
+
+function togglePrintEditMode() {
+  printEditEnabled = !printEditEnabled;
+  const box = document.getElementById('printPreviewBox');
+  const btn = document.getElementById('btnTogglePrintEdit');
+  if (box) {
+    box.contentEditable = printEditEnabled ? 'true' : 'false';
+    box.classList.toggle('editable-mode', printEditEnabled);
+  }
+  if (btn) {
+    btn.className = printEditEnabled ? 'btn btn-success' : 'btn btn-secondary';
+    btn.textContent = printEditEnabled ? '✏️ Đang bật sửa trực tiếp' : '🔒 Đã khóa sửa';
+  }
 }
 
 function updatePrintPreview() {
@@ -687,6 +707,10 @@ function updatePrintPreview() {
 }
 
 async function executePrintNow() {
+  const box = document.getElementById('printPreviewBox');
+  if (box) {
+    document.getElementById('printArea').innerHTML = box.innerHTML;
+  }
   await window.api.printCurrent();
 }
 
@@ -1020,19 +1044,58 @@ function openLocationsList() {
   `, `<button class="btn btn-secondary" onclick="closeModal()">Đóng</button>`);
 }
 
-function openUnitOrGroupModal(kind) {
-  openModal(kind === 'unit' ? 'Thêm Đơn vị tính' : 'Thêm Nhóm hàng hóa', `
-    <div class="form-grid-2">
-      <div class="form-group"><label>Mã *</label><input id="ugCode" /></div>
-      <div class="form-group"><label>Tên *</label><input id="ugName" /></div>
+function openUnitsList() {
+  const rows = state.master.units.map((u) => `
+    <tr>
+      <td><b>${escHtml(u.code)}</b></td>
+      <td>${escHtml(u.name)}</td>
+      <td style="white-space:nowrap">
+        <button class="btn btn-primary" style="padding:3px 9px;font-size:12px" onclick="openUnitOrGroupModal('unit', ${u.id})">Sửa</button>
+        <button class="btn btn-danger" style="padding:3px 9px;font-size:12px;margin-left:4px" onclick="deleteUnitById(${u.id}, '${escHtml(u.name).replace(/'/g, "\\'")}')">Xóa</button>
+      </td>
+    </tr>
+  `).join('');
+  openModal('Danh mục Đơn vị tính', `
+    <div style="margin-bottom:10px;display:flex;justify-content:flex-end">
+      <button class="btn btn-success" onclick="openUnitOrGroupModal('unit')">+ Thêm Đơn vị tính</button>
     </div>
-  `, `<button class="btn btn-secondary" onclick="closeModal()">Hủy</button><button class="btn btn-success" onclick="submitUnitOrGroup('${kind}')">Lưu</button>`);
+    <table class="data-table">
+      <thead><tr><th>Mã ĐVT</th><th>Tên đơn vị tính</th><th style="width:130px">Thao tác</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+  `, `<button class="btn btn-secondary" onclick="closeModal()">Đóng</button>`);
 }
 
-async function submitUnitOrGroup(kind) {
-  const payload = { code: document.getElementById('ugCode').value.trim(), name: document.getElementById('ugName').value.trim(), note: '' };
+async function deleteUnitById(id, name) {
+  const ok = await appConfirm(`Xóa đơn vị tính "${name}"?`, 'Xác nhận xóa ĐVT');
+  if (!ok) return;
+  await callApi(window.api.deleteUnit(id));
+  state.masterDirty = true;
+  await refreshGlobalState(true);
+  showToast(`Đã xóa ĐVT "${name}"!`);
+  openUnitsList();
+}
+
+function openUnitOrGroupModal(kind, editId = null) {
+  const existing = (kind === 'unit' && editId) ? state.master.units.find((u) => u.id === editId) : null;
+  const title = kind === 'unit' ? (existing ? 'Sửa Đơn vị tính' : 'Thêm Đơn vị tính') : 'Thêm Nhóm hàng hóa';
+  openModal(title, `
+    <div class="form-grid-2">
+      <div class="form-group"><label>Mã *</label><input id="ugCode" value="${escHtml(existing?.code || '')}" placeholder="VD: CUON, CAY, MET" /></div>
+      <div class="form-group"><label>Tên *</label><input id="ugName" value="${escHtml(existing?.name || '')}" placeholder="VD: Cuộn, Cây, Mét" /></div>
+    </div>
+  `, `<button class="btn btn-secondary" onclick="closeModal()">Hủy</button><button class="btn btn-success" onclick="submitUnitOrGroup('${kind}', ${editId || 'null'})">Lưu</button>`);
+}
+
+async function submitUnitOrGroup(kind, editId = null) {
+  const payload = { id: editId || undefined, code: document.getElementById('ugCode').value.trim(), name: document.getElementById('ugName').value.trim(), note: '' };
   await callApi(kind === 'unit' ? window.api.saveUnit(payload) : window.api.saveGroup(payload));
-  state.masterDirty = true; closeModal(); showToast('Đã lưu thành công!'); switchModule(state.currentModule);
+  state.masterDirty = true;
+  await refreshGlobalState(true);
+  closeModal();
+  showToast('Đã lưu thành công!');
+  if (kind === 'unit' && editId) openUnitsList();
+  else switchModule(state.currentModule);
 }
 
 function openRenameCodeModal() {
@@ -1103,8 +1166,22 @@ async function restoreLocalNow() {
   if (await callApi(window.api.restoreLocalNow())) { state.masterDirty = true; showToast('Phục hồi thành công!'); switchModule('home'); }
 }
 async function importProductsExcel() {
-  const count = await callApi(window.api.importProductsExcel());
-  if (count !== null) { state.masterDirty = true; showToast(`Đã nhập ${count} mã hàng từ Excel!`); switchModule(state.currentModule); }
+  const res = await callApi(window.api.importProductsExcel());
+  if (!res) return;
+  state.masterDirty = true;
+  await refreshGlobalState(true);
+  if (typeof res === 'object') {
+    const lines = [
+      `Sheet đã đọc: ${res.sheetName || 'Sheet1'}`,
+      `• Thêm mới: ${res.inserted} vật tư (tự sinh mã hàng nếu chưa có)`,
+      `• Cập nhật giá mới: ${res.updated} vật tư đã tồn tại`,
+      res.unitsCreated > 0 ? `• Tự tạo thêm: ${res.unitsCreated} đơn vị tính mới` : ''
+    ].filter(Boolean).join('\n');
+    await appAlert(lines, 'Import bảng giá Excel thành công');
+  } else {
+    showToast(`Đã nhập ${res} mã hàng từ Excel!`);
+  }
+  switchModule(state.currentModule);
 }
 
 async function openGitHubModal() {
@@ -1214,4 +1291,64 @@ function openAboutModal() {
       </div>
     </div>
   `, `<button class="btn btn-primary" onclick="closeModal()">Đóng</button>`);
+}
+
+
+// ===== NÚT VUI NHỘN "KHI BẠN MỆT MỎI" =====
+function openTiredFunModal() {
+  const confetti = [
+    { l: '8%', t: '12%', bg: '#f59e0b', d: '0s' },
+    { l: '18%', t: '28%', bg: '#3b82f6', d: '0.3s' },
+    { l: '26%', t: '10%', bg: '#ef4444', d: '0.6s' },
+    { l: '74%', t: '10%', bg: '#10b981', d: '0.2s' },
+    { l: '83%', t: '26%', bg: '#ec4899', d: '0.5s' },
+    { l: '90%', t: '14%', bg: '#f59e0b', d: '0.8s' },
+    { l: '14%', t: '68%', bg: '#10b981', d: '0.4s' },
+    { l: '86%', t: '66%', bg: '#3b82f6', d: '0.7s' }
+  ].map((c) => `<span class="fun-confetti-dot" style="left:${c.l};top:${c.t};background:${c.bg};animation-delay:${c.d}"></span>`).join('');
+
+  const mascotSvg = `
+    <svg width="136" height="144" viewBox="0 0 140 150" xmlns="http://www.w3.org/2000/svg" aria-label="Linh vật giọt nước">
+      <!-- Bóng mờ -->
+      <ellipse cx="70" cy="142" rx="34" ry="6" fill="#e2e8f0"/>
+      <!-- Thân áo phản quang -->
+      <path d="M40 108 C40 94, 100 94, 100 108 L104 136 C104 140, 36 140, 36 136 Z" fill="#f97316" stroke="#1e293b" stroke-width="3"/>
+      <rect x="48" y="102" width="10" height="35" fill="#fde047"/>
+      <rect x="82" y="102" width="10" height="35" fill="#fde047"/>
+      <!-- Cánh tay trái chống hông -->
+      <path d="M42 110 C25 112, 24 126, 38 130" fill="none" stroke="#38bdf8" stroke-width="11" stroke-linecap="round"/>
+      <path d="M42 110 C25 112, 24 126, 38 130" fill="none" stroke="#1e293b" stroke-width="3" stroke-linecap="round"/>
+      <!-- Cánh tay phải gồng cơ bắp -->
+      <path d="M98 110 C116 112, 124 96, 118 82" fill="none" stroke="#38bdf8" stroke-width="12" stroke-linecap="round"/>
+      <circle cx="116" cy="79" r="9" fill="#38bdf8" stroke="#1e293b" stroke-width="3"/>
+      <path d="M98 110 C116 112, 124 96, 118 82" fill="none" stroke="#1e293b" stroke-width="3" stroke-linecap="round"/>
+      <!-- Đầu giọt nước -->
+      <path d="M70 22 C44 54, 34 74, 34 90 C34 110, 50 122, 70 122 C90 122, 106 110, 106 90 C106 74, 96 54, 70 22 Z" fill="#60a5fa" stroke="#1e293b" stroke-width="3.2"/>
+      <path d="M46 84 C46 72, 53 60, 62 49" fill="none" stroke="#bae6fd" stroke-width="5" stroke-linecap="round"/>
+      <!-- Mắt & Miệng cười tươi -->
+      <circle cx="57" cy="82" r="5" fill="#0f172a"/>
+      <circle cx="55.5" cy="80.5" r="1.7" fill="#fff"/>
+      <circle cx="83" cy="82" r="5" fill="#0f172a"/>
+      <circle cx="81.5" cy="80.5" r="1.7" fill="#fff"/>
+      <ellipse cx="47" cy="92" rx="5" ry="3" fill="#fda4af" opacity="0.7"/>
+      <ellipse cx="93" cy="92" rx="5" ry="3" fill="#fda4af" opacity="0.7"/>
+      <path d="M58 95 Q70 109 82 95 Z" fill="#1e293b"/>
+      <path d="M62 100 Q70 106 78 100" fill="#fb7185"/>
+      <!-- Nón bảo hộ màu vàng -->
+      <path d="M40 52 C40 30, 100 30, 100 52 Z" fill="#facc15" stroke="#1e293b" stroke-width="3"/>
+      <rect x="64" y="30" width="12" height="22" rx="3" fill="#eab308" stroke="#1e293b" stroke-width="2.5"/>
+      <path d="M33 52 Q70 60 107 52" fill="none" stroke="#ca8a04" stroke-width="6" stroke-linecap="round"/>
+      <path d="M33 52 Q70 60 107 52" fill="none" stroke="#1e293b" stroke-width="2.5" stroke-linecap="round"/>
+    </svg>
+  `;
+
+  openModal('⚡ Trạm sạc năng lượng NGHIA KWA', `
+    <div class="fun-modal-stage">
+      ${confetti}
+      <div class="fun-mascot-wrap">${mascotSvg}</div>
+      <div class="fun-main-msg">Mệt Thì Cũng Phải Làm<br/>Cố Lên Nhé 💪🤣🤣</div>
+      <button class="btn btn-success" style="padding:10px 26px;font-size:15px;border-radius:8px;box-shadow:0 4px 12px rgba(0,166,90,0.3)" onclick="closeModal();showToast('Nạp đầy năng lượng rồi, chiến tiếp thôi! 🔥')">OK, làm tiếp thôi! 🔥</button>
+      <div class="fun-sub-msg">Hãy mỉm cười và tiếp tục cố gắng nhé!</div>
+    </div>
+  `, ``);
 }

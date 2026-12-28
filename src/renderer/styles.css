@@ -147,3 +147,83 @@ input, select, textarea { padding: 6px 8px; border: 1px solid #cbd5e1; border-ra
 .auth-logo { width: 108px; height: 108px; padding: 0; overflow: hidden; background: transparent; border-radius: 18px; box-shadow: 0 10px 26px rgba(0, 84, 143, 0.3); margin: 0 auto; }
 .auth-logo img { width: 108px; height: 108px; object-fit: cover; border-radius: 18px; display: block; }
 .brand-logo { width: 32px; height: 32px; object-fit: cover; border-radius: 6px; flex-shrink: 0; }
+
+/* Sửa nhanh thông tin công ty ngay trên thanh tiêu đề */
+.company-info-clickable { cursor: pointer; padding: 3px 6px; margin: -3px -6px; border-radius: 5px; transition: background 0.15s; }
+.company-info-clickable:hover { background: #fff7ed; }
+.btn-edit-company { background: #fef3c7; color: #b45309; border: 1px solid #fcd34d; border-radius: 4px; padding: 2px 7px; font-size: 11.5px; font-weight: 600; cursor: pointer; }
+.btn-edit-company:hover { background: #fde68a; }
+
+/* Chế độ sửa trực tiếp trên phiếu trước khi in */
+.print-preview-frame.editable-mode { border: 2px dashed #0072bc; outline: none; background: #fff; }
+.print-preview-frame.editable-mode:focus { box-shadow: 0 0 0 3px rgba(0, 114, 188, 0.16); }
+.print-edit-hint { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; padding: 7px 10px; border-radius: 4px; font-size: 12.5px; margin-top: 8px; }
+
+/* Nút vui nhộn "Khi bạn mệt mỏi" ở thanh bên trái */
+.sidebar-fun-wrap { padding: 10px 10px 8px; }
+.btn-tired-fun {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  padding: 9px 11px;
+  border: none;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #fef08a 0%, #fbbf24 100%);
+  color: #78350f;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(251, 191, 36, 0.38);
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+.btn-tired-fun:hover {
+  transform: translateY(-2px) scale(1.02);
+  box-shadow: 0 6px 18px rgba(251, 191, 36, 0.55);
+}
+.btn-tired-fun .tired-icon { font-size: 20px; line-height: 1; flex-shrink: 0; }
+
+/* Hộp thoại khích lệ vui nhộn */
+.fun-modal-stage {
+  position: relative;
+  text-align: center;
+  padding: 18px 16px 12px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: radial-gradient(circle at top, #fffbeb 0%, #ffffff 70%);
+}
+.fun-mascot-wrap {
+  display: inline-block;
+  animation: funBounce 1.8s ease-in-out infinite;
+}
+@keyframes funBounce {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  50% { transform: translateY(-6px) rotate(-2deg); }
+}
+.fun-main-msg {
+  font-size: 23px;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1.4;
+  margin: 12px auto 16px;
+  max-width: 440px;
+}
+.fun-sub-msg {
+  font-size: 13px;
+  color: #64748b;
+  margin-top: 10px;
+}
+.fun-confetti-dot {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  opacity: 0.85;
+  animation: confettiFloat 2.6s ease-in-out infinite;
+}
+@keyframes confettiFloat {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  50% { transform: translateY(10px) rotate(140deg); }
+}
