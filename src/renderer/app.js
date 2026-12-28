@@ -1,3 +1,38 @@
+
+// Hộp thoại nội bộ HTML/CSS thay cho native alert/confirm (chữa dứt điểm lỗi kẹt phím Electron Windows)
+function escHtml(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function appAlert(message, title = 'Thông báo') {
+  return new Promise((resolve) => {
+    const ov = document.getElementById('dialogOverlay');
+    document.getElementById('dlgTitle').textContent = title;
+    document.getElementById('dlgMessage').textContent = String(message || '');
+    document.getElementById('dlgFooter').innerHTML = '<button id="dlgOkBtn" class="btn btn-primary">Đồng ý</button>';
+    ov.classList.remove('hidden');
+    const done = () => { ov.classList.add('hidden'); resolve(true); };
+    document.getElementById('dlgOkBtn').onclick = done;
+    document.getElementById('dlgOkBtn').focus();
+  });
+}
+
+function appConfirm(message, title = 'Xác nhận') {
+  return new Promise((resolve) => {
+    const ov = document.getElementById('dialogOverlay');
+    document.getElementById('dlgTitle').textContent = title;
+    document.getElementById('dlgMessage').textContent = String(message || '');
+    document.getElementById('dlgFooter').innerHTML =
+      '<button id="dlgCancelBtn" class="btn btn-secondary">Hủy</button>' +
+      '<button id="dlgOkBtn" class="btn btn-primary">Đồng ý</button>';
+    ov.classList.remove('hidden');
+    const finish = (val) => { ov.classList.add('hidden'); resolve(val); };
+    document.getElementById('dlgCancelBtn').onclick = () => finish(false);
+    document.getElementById('dlgOkBtn').onclick = () => finish(true);
+    document.getElementById('dlgOkBtn').focus();
+  });
+}
+
 let state = {
   user: null,
   activeWarehouseId: null,
@@ -27,7 +62,7 @@ function showToast(msg) {
 async function callApi(promise) {
   const res = await promise;
   if (!res.ok) {
-    alert('Thông báo: ' + res.error);
+    await appAlert(res.error, 'Lỗi / Thông báo');
     throw new Error(res.error);
   }
   return res.data;
@@ -411,7 +446,7 @@ function openVoucherModal(type, prefill = null) {
       <div class="form-group"><label>Ngày chứng từ</label><input type="date" id="vDate" value="${todayISO()}" /></div>
       <div class="form-group"><label>Kho nguồn / Kho chính</label><select id="vWh">${whOpts}</select></div>
       ${showDestWh
-        ? `<div class="form-group"><label>Kho đích</label><select id="vToWh">${whOpts}</select></div>`
+        ? `<div class="form-group"><label>Kho đích</label><select id="vToWh">${state.master.warehouses.map((w, idx) => `<option value="${w.id}" ${(state.master.warehouses.length > 1 ? idx === 1 : idx === 0) ? 'selected' : ''}>${escHtml(w.code)} - ${escHtml(w.name)}</option>`).join('')}</select></div>`
         : `<div class="form-group"><label>Đối tượng (NCC / Đội nhận)</label><select id="vPartner">${partnerOpts}</select></div>`}
     </div>
     <div class="form-group" style="margin-top:8px">
@@ -474,7 +509,7 @@ function handleQuickScanKey(e, type) {
 
 function addVoucherLine(type) {
   const prods = state.master.products;
-  if (!prods.length) return alert('Chưa có Hàng hóa trong Danh mục! Hãy thêm Hàng hóa trước.');
+  if (!prods.length) return appAlert('Chưa có Hàng hóa trong Danh mục! Hãy thêm Hàng hóa trước.');
   const p0 = prods[0];
   draftItems.push({
     product_id: p0.id, to_product_id: p0.id, unit_id: p0.base_unit_id, conversion_rate: 1,
@@ -527,6 +562,12 @@ function onLineUnitChange(idx, val) {
 }
 
 async function submitVoucher(type, printAfter = false) {
+  if (!draftItems || draftItems.length === 0) {
+    return appAlert('Phiếu phải có ít nhất 1 dòng hàng hóa!');
+  }
+  if (type !== 'KK' && draftItems.some((it) => Number(it.qty_input) <= 0)) {
+    return appAlert('Số lượng trên từng dòng phải lớn hơn 0!');
+  }
   const payload = {
     voucher_type: type,
     voucher_date: document.getElementById('vDate').value,
@@ -603,7 +644,7 @@ async function duplicateVoucher(id) {
 }
 
 async function deleteVoucherUI(id, type, title) {
-  if (!confirm('Xác nhận xóa chứng từ này? Sổ kho sẽ tự động hoàn tác.')) return;
+  if (!(await appConfirm('Xác nhận xóa chứng từ này? Sổ kho sẽ tự động hoàn tác.'))) return;
   await callApi(window.api.deleteVoucher(id));
   state.masterDirty = true;
   showToast('Đã xóa chứng từ!');
@@ -1058,7 +1099,7 @@ async function openAuditLogs() {
 
 async function backupLocalNow() { const fp = await callApi(window.api.backupLocalNow()); if (fp) showToast('Đã sao lưu: ' + fp); }
 async function restoreLocalNow() {
-  if (!confirm('Phục hồi dữ liệu sẽ thay thế CSDL hiện tại (tự động sao lưu dự phòng bản cũ). Tiếp tục?')) return;
+  if (!(await appConfirm('Phục hồi dữ liệu sẽ thay thế CSDL hiện tại (tự động sao lưu dự phòng bản cũ). Tiếp tục?'))) return;
   if (await callApi(window.api.restoreLocalNow())) { state.masterDirty = true; showToast('Phục hồi thành công!'); switchModule('home'); }
 }
 async function importProductsExcel() {
@@ -1070,7 +1111,7 @@ async function openGitHubModal() {
   const cfg = await callApi(window.api.ghLoadConfig());
   openModal('Cấu hình Đồng bộ dữ liệu lên GitHub Private Repository', `
     <div class="form-grid-2">
-      <div class="form-group"><label>GitHub Username / Owner *</label><input id="ghOwner" value="${cfg.owner || ''}" placeholder="VD: nghia432" /></div>
+      <div class="form-group"><label>GitHub Username / Owner *</label><input id="ghOwner" value="${cfg.owner || ''}" placeholder="VD: nobiteo479-ux" /></div>
       <div class="form-group"><label>Tên Private Repository *</label><input id="ghRepo" value="${cfg.repo || ''}" placeholder="VD: kwaco-kho-backup" /></div>
       <div class="form-group"><label>Nhánh (Branch)</label><input id="ghBranch" value="${cfg.branch || 'main'}" /></div>
       <div class="form-group"><label>Mật khẩu mã hóa AES-256 (Tùy chọn)</label><input type="password" id="ghKey" value="${cfg.encryptionKey || ''}" /></div>
@@ -1095,10 +1136,15 @@ function readGhForm() {
 }
 async function testGitHubCfg() {
   const info = await callApi(window.api.ghTestConnection(readGhForm()));
-  alert(`Kết nối thành công!\nRepo: ${info.full_name}\nPrivate: ${info.private ? 'CÓ (An toàn)' : 'KHÔNG (Nên đổi sang Private!)'}`);
+  await appAlert(`Kết nối thành công!\nRepo: ${info.full_name}\nPrivate: ${info.private ? 'CÓ (An toàn)' : 'KHÔNG (Nên đổi sang Private!)'}`, 'Kiểm tra kết nối GitHub');
 }
 async function saveGitHubCfg() { await callApi(window.api.ghSaveConfig(readGhForm())); closeModal(); showToast('Đã lưu cấu hình GitHub Sync!'); }
 async function quickGitHubBackup() {
+  const cfg = await callApi(window.api.ghLoadConfig());
+  if (!cfg.owner || !cfg.repo || !cfg.token) {
+    showToast('Chưa cấu hình GitHub Sync. Vui lòng điền thông tin Repo & Token!');
+    return openGitHubModal();
+  }
   showToast('Đang nén và đồng bộ dữ liệu lên GitHub...');
   const res = await callApi(window.api.ghBackupNow(false));
   showToast(res.status === 'UP_TO_DATE' ? res.message : `Đồng bộ GitHub thành công! (${Math.round(res.metadata.size_bytes / 1024)} KB)`);
@@ -1111,7 +1157,7 @@ async function openGitHubRestoreModal() {
   `, `<button class="btn btn-secondary" onclick="closeModal()">Đóng</button>`);
 }
 async function restoreFromGitHubUI(repoPath) {
-  if (!confirm(`Khôi phục dữ liệu từ ${repoPath}?`)) return;
+  if (!(await appConfirm(`Khôi phục dữ liệu từ ${repoPath}?`))) return;
   await callApi(window.api.ghRestore(repoPath));
   state.masterDirty = true; closeModal(); showToast('Khôi phục dữ liệu từ GitHub thành công!'); switchModule('home');
 }

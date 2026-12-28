@@ -148,6 +148,18 @@
     </div>
   </div>
 
+
+  <!-- Hộp thoại Alert/Confirm nội bộ (thay thế native alert/confirm để tránh lỗi kẹt phím Electron Windows) -->
+  <div id="dialogOverlay" class="modal-overlay hidden" style="z-index:2500">
+    <div class="modal-box" style="width:min(460px, 92vw)">
+      <div class="modal-header">
+        <h2 id="dlgTitle">Thông báo</h2>
+      </div>
+      <div id="dlgMessage" class="modal-body" style="white-space:pre-line;font-size:13.5px;line-height:1.55"></div>
+      <div id="dlgFooter" class="modal-footer"></div>
+    </div>
+  </div>
+
   <!-- Vùng In ấn -->
   <div id="printArea" class="print-only"></div>
 

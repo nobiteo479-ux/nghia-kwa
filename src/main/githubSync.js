@@ -38,7 +38,9 @@ class GitHubSyncService {
 
   saveConfig({ owner, repo, branch = 'main', token, encryptionKey = '' }) {
     fs.mkdirSync(path.dirname(this.configPath), { recursive: true });
-    const data = { owner: owner.trim(), repo: repo.trim(), branch: branch.trim() || 'main', encryptionKey };
+    const cleanOwner = (owner || '').replace(/^https?:\/\/github\.com\//i, '').replace(/\/+$/g, '').split('/')[0].trim();
+    const cleanRepo = (repo || '').replace(/^https?:\/\/github\.com\/[^/]+\//i, '').replace(/\.git$/i, '').replace(/\/+$/g, '').trim();
+    const data = { owner: cleanOwner, repo: cleanRepo, branch: (branch || 'main').trim() || 'main', encryptionKey };
     if (token) {
       if (this.safeStorage && this.safeStorage.isEncryptionAvailable()) {
         data.tokenEncrypted = this.safeStorage.encryptString(token.trim()).toString('base64');
@@ -116,9 +118,14 @@ class GitHubSyncService {
     if (!cfg.owner || !cfg.repo || !cfg.token) {
       throw new Error('Vui lòng nhập đủ Owner, Tên Repo và Personal Access Token.');
     }
-    const res = await fetch(`${GITHUB_API}/repos/${cfg.owner}/${cfg.repo}`, {
-      headers: this._headers(cfg.token)
-    });
+    let res;
+    try {
+      res = await fetch(`${GITHUB_API}/repos/${cfg.owner}/${cfg.repo}`, {
+        headers: this._headers(cfg.token)
+      });
+    } catch {
+      throw new Error('Không có kết nối Internet hoặc không truy cập được GitHub.');
+    }
     if (!res.ok) throw new Error(`Không kết nối được Repo (${res.status}). Kiểm tra lại tên Repo hoặc quyền Token.`);
     const repo = await res.json();
     return {
@@ -143,7 +150,7 @@ class GitHubSyncService {
     // Kiểm tra xung đột qua metadata.json
     const remoteMetaFile = await this._getFileMeta(cfg, 'latest/metadata.json');
     if (remoteMetaFile && !force) {
-      const remoteMeta = JSON.parse(Buffer.from(remoteMetaFile.content, 'base64').toString('utf8'));
+      const remoteMeta = JSON.parse(Buffer.from((remoteMetaFile.content || '').replace(/\s+/g, ''), 'base64').toString('utf8'));
       if (remoteMeta.sha256 === sha256) {
         fs.unlinkSync(snapPath);
         return { status: 'UP_TO_DATE', message: 'Dữ liệu không thay đổi so với bản mới nhất trên GitHub.' };
@@ -187,7 +194,7 @@ class GitHubSyncService {
     const results = [];
     const latestMeta = await this._getFileMeta(cfg, 'latest/metadata.json');
     if (latestMeta) {
-      const meta = JSON.parse(Buffer.from(latestMeta.content, 'base64').toString('utf8'));
+      const meta = JSON.parse(Buffer.from((latestMeta.content || '').replace(/\s+/g, ''), 'base64').toString('utf8'));
       results.push({ label: `Bản mới nhất (${meta.updated_at.slice(0, 19).replace('T', ' ')})`, path: meta.file, sha256: meta.sha256 });
     }
 
@@ -210,11 +217,18 @@ class GitHubSyncService {
   async restoreFromGitHub(repoFilePath, targetDbPath, localBackupDir) {
     const cfg = this.loadConfig();
     const fileObj = await this._getFileMeta(cfg, repoFilePath);
-    if (!fileObj || !fileObj.download_url) throw new Error('Không tìm thấy file sao lưu trên GitHub.');
+    if (!fileObj) throw new Error('Không tìm thấy file sao lưu trên GitHub.');
 
-    const res = await fetch(fileObj.download_url, { headers: this._headers(cfg.token) });
-    if (!res.ok) throw new Error(`Tải file sao lưu thất bại (${res.status})`);
-    const encryptedOrGz = Buffer.from(await res.arrayBuffer());
+    let encryptedOrGz;
+    if (fileObj.content && fileObj.encoding === 'base64') {
+      encryptedOrGz = Buffer.from(fileObj.content.replace(/\s+/g, ''), 'base64');
+    } else if (fileObj.download_url) {
+      const res = await fetch(fileObj.download_url, { headers: this._headers(cfg.token) });
+      if (!res.ok) throw new Error(`Tải file sao lưu thất bại (${res.status})`);
+      encryptedOrGz = Buffer.from(await res.arrayBuffer());
+    } else {
+      throw new Error('Không tải được nội dung file sao lưu từ GitHub.');
+    }
 
     const gzBuf = this._decryptBuffer(encryptedOrGz, cfg.encryptionKey);
     const dbBuf = zlib.gunzipSync(gzBuf);
