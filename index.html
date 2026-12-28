@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NGHIA KWA - Quản Lý Kho Offline</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- MÀN HÌNH ĐĂNG NHẬP / TỰ ĐĂNG KÝ TÀI KHOẢN -->
+  <div id="authScreen" class="auth-screen">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="auth-logo"><img src="assets/logo.png" alt="NGHIA KWA Logo" /></div>
+        <div>
+          <h2>NGHIA KWA</h2>
+          <p>Offline SQLite • Đồng bộ GitHub • Đa kho & Đa mẫu in</p>
+        </div>
+      </div>
+
+      <div class="auth-tabs">
+        <button id="tabLogin" class="auth-tab active" onclick="switchAuthTab('login')">Đăng nhập</button>
+        <button id="tabRegister" class="auth-tab" onclick="switchAuthTab('register')">Nhân viên tự tạo tài khoản</button>
+      </div>
+
+      <!-- Form Đăng nhập -->
+      <form id="loginForm" onsubmit="handleLogin(event)">
+        <div class="form-group">
+          <label>Tên đăng nhập</label>
+          <input id="loginUser" value="admin" required autocomplete="username" />
+        </div>
+        <div class="form-group" style="margin-top:10px">
+          <label>Mật khẩu</label>
+          <input id="loginPass" type="password" value="admin123" required autocomplete="current-password" />
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%;margin-top:14px;padding:10px">Đăng nhập vào hệ thống</button>
+        <div class="auth-hint">Tài khoản quản trị mặc định: <b>admin</b> / <b>admin123</b><br/>Phát triển bởi <b>Nguyễn Trọng Nghĩa</b> — Phát hành năm <b>2027</b></div>
+      </form>
+
+      <!-- Form Nhân viên tự tạo tài khoản & chọn/tạo kho -->
+      <form id="registerForm" class="hidden" onsubmit="handleRegister(event)">
+        <div class="form-grid-2">
+          <div class="form-group"><label>Họ và tên nhân viên *</label><input id="regFullName" required placeholder="VD: Nguyễn Văn A" /></div>
+          <div class="form-group"><label>Bộ phận / Đội</label><input id="regDept" placeholder="VD: Đội Kỹ thuật" /></div>
+          <div class="form-group"><label>Tên đăng nhập *</label><input id="regUser" required placeholder="VD: nguyenvana" /></div>
+          <div class="form-group"><label>Mật khẩu *</label><input id="regPass" type="password" required placeholder="Tối thiểu 4 ký tự" /></div>
+        </div>
+
+        <div class="reg-wh-box">
+          <label style="font-size:12.5px;font-weight:700;color:#1e293b">Lựa chọn kho làm việc:</label>
+          <div class="radio-row">
+            <label><input type="radio" name="whMode" value="EXISTING" checked onchange="toggleRegWhMode()" /> Sử dụng kho hiện đang có</label>
+            <label><input type="radio" name="whMode" value="NEW" onchange="toggleRegWhMode()" /> Tạo kho mới ngay</label>
+          </div>
+
+          <div id="regExistingWhBox">
+            <div id="regWhCheckboxes" class="wh-check-list"></div>
+          </div>
+
+          <div id="regNewWhBox" class="hidden form-grid-2" style="margin-top:8px">
+            <div class="form-group"><label>Mã kho mới *</label><input id="regNewWhCode" placeholder="VD: KHO-CHI-NHANH-2" /></div>
+            <div class="form-group"><label>Tên kho mới *</label><input id="regNewWhName" placeholder="VD: Kho Trạm bơm Bình Hiệp" /></div>
+            <div class="form-group" style="grid-column:span 2"><label>Địa chỉ kho</label><input id="regNewWhAddr" placeholder="Địa chỉ..." /></div>
+          </div>
+        </div>
+
+        <button type="submit" class="btn btn-success" style="width:100%;margin-top:12px;padding:10px">Tạo tài khoản & Vào làm việc ngay</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- GIAO DIỆN CHÍNH SAU KHI ĐĂNG NHẬP -->
+  <div id="appShell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="brand" onclick="switchModule('home')">
+        <img class="brand-logo" src="assets/logo.png" alt="NGHIA KWA" />
+        <span class="brand-title">NGHIA KWA</span>
+      </div>
+      <nav class="nav-menu">
+        <button class="nav-item active" data-mod="home" onclick="switchModule('home')">📊 Trang Chủ</button>
+        <button class="nav-item" data-mod="system" onclick="switchModule('system')">⚙️ Hệ Thống</button>
+        <button class="nav-item" data-mod="catalog" onclick="switchModule('catalog')">📋 Danh Mục</button>
+        <button class="nav-item" data-mod="purchase" onclick="switchModule('purchase')">🛒 Mua Hàng</button>
+        <button class="nav-item" data-mod="inventory" onclick="switchModule('inventory')">🏛️ Tồn Kho</button>
+        <button class="nav-item" data-mod="reports" onclick="switchModule('reports')">📈 Báo Cáo</button>
+      </nav>
+      <div class="sidebar-shortcuts">
+        <div><b>Phím tắt nhanh</b></div>
+        <div><code>F2</code> Nhập kho</div>
+        <div><code>F3</code> Xuất kho</div>
+        <div><code>F4</code> Chuyển kho</div>
+        <div><code>F5</code> Báo cáo NXT</div>
+        <div><code>Ctrl+K</code> Tìm nhanh</div>
+      </div>
+    </aside>
+
+    <div class="main-area">
+      <header class="top-header">
+        <div class="company-bar">
+          <div>
+            <h1 id="hdrCompanyName">Công ty CP Cấp nước Kiến Tường - Xí nghiệp Cấp nước Mộc Hóa</h1>
+            <div class="company-sub" id="hdrCompanySub">Đang tải thông tin đơn vị...</div>
+          </div>
+          <div class="user-bar">
+            <div class="wh-switcher">
+              <span>Kho đang làm việc:</span>
+              <select id="activeWhSelect" onchange="handleSwitchActiveWarehouse(this.value)"></select>
+              <button class="btn-mini" onclick="openWarehouseModal()" title="Tạo kho mới">+ Kho</button>
+            </div>
+            <button class="btn-sync-quick" onclick="quickGitHubBackup()" title="Đồng bộ dữ liệu lên GitHub ngay">☁️ GitHub Sync</button>
+            <span class="badge-user" id="hdrUserBadge">👤 admin</span>
+            <button class="btn-logout" onclick="handleLogout()">Đăng xuất</button>
+          </div>
+        </div>
+        <div class="quick-toolbar">
+          <button onclick="openVoucherModal('PN')">📥 Nhập kho (F2)</button>
+          <button onclick="openVoucherModal('PX')">📤 Xuất kho (F3)</button>
+          <button onclick="openVoucherModal('CK')">🔄 Chuyển kho (F4)</button>
+          <button onclick="openVoucherModal('CM')">🔀 Chuyển mã</button>
+          <button onclick="openNXTReport()">📊 Tổng hợp NXT (F5)</button>
+          <button onclick="openQuickSearch()">🔍 Tìm nhanh vật tư (Ctrl+K)</button>
+          <button onclick="openBarcodePrintModal()">🏷️ In tem mã vạch</button>
+          <button onclick="openAboutModal()">ℹ️ Thông tin</button>
+        </div>
+      </header>
+
+      <main id="workspace" class="workspace"></main>
+
+      <footer class="status-bar">
+        <span>Phiên bản: <b id="footerVersion">v2.0.0</b> <a href="#" onclick="checkAppUpdateNow();return false;" style="color:#0072bc;text-decoration:none;margin-left:4px">(Kiểm tra cập nhật)</a></span>
+        <span>CSDL: <b id="footerDbPath">SQLite WAL</b></span>
+        <span id="footerLockDate">Khóa sổ: Chưa khóa</span>
+        <span>Tác giả: <b>Nguyễn Trọng Nghĩa © 2027</b></span>
+        <span id="footerClock"></span>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Modal dùng chung -->
+  <div id="modalOverlay" class="modal-overlay hidden">
+    <div id="modalBox" class="modal-box">
+      <div class="modal-header">
+        <h2 id="modalTitle">Tiêu đề</h2>
+        <button class="modal-close" onclick="closeModal()">✕</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+      <div id="modalFooter" class="modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- Vùng In ấn -->
+  <div id="printArea" class="print-only"></div>
+
+  <!-- Toast thông báo -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="printTemplates.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

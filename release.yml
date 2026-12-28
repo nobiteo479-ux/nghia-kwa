@@ -1,0 +1,53 @@
+name: Build NGHIA KWA Windows Installer (.exe)
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Đăng lên mục Releases (để dùng tự động cập nhật)'
+        required: false
+        type: boolean
+        default: true
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-win:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Rebuild better-sqlite3 for Electron
+        run: npm run rebuild
+
+      - name: Build NGHIA KWA Windows Installer (.exe)
+        if: github.event_name == 'workflow_dispatch' && !inputs.publish_release
+        run: npx electron-builder --win nsis --publish never
+
+      - name: Build & Publish to GitHub Releases
+        if: github.event_name == 'push' || inputs.publish_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --win nsis --publish always
+
+      - name: Upload EXE Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NGHIA-KWA-Windows-Installer
+          path: |
+            dist/*.exe
+            dist/latest.yml
+          retention-days: 30
