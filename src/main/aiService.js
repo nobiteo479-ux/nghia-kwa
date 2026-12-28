@@ -7,11 +7,12 @@ class AiAssistantService {
   constructor(configPath, safeStorage) {
     this.configPath = configPath;
     this.safeStorage = safeStorage;
+    this._discoveredCache = { key: '', models: [], ts: 0 };
   }
 
   loadConfig() {
     if (!fs.existsSync(this.configPath)) {
-      return { apiKey: '', model: 'gemini-2.5-flash' };
+      return { apiKey: '', model: 'auto' };
     }
     try {
       const raw = JSON.parse(fs.readFileSync(this.configPath, 'utf8'));
@@ -27,16 +28,16 @@ class AiAssistantService {
       }
       return {
         apiKey,
-        model: raw.model || 'gemini-2.5-flash'
+        model: raw.model || 'auto'
       };
     } catch {
-      return { apiKey: '', model: 'gemini-2.5-flash' };
+      return { apiKey: '', model: 'auto' };
     }
   }
 
-  saveConfig({ apiKey, model = 'gemini-2.5-flash' }) {
+  saveConfig({ apiKey, model = 'auto' }) {
     fs.mkdirSync(path.dirname(this.configPath), { recursive: true });
-    const data = { model: (model || 'gemini-2.5-flash').trim() };
+    const data = { model: (model || 'auto').trim() };
     const cleanKey = String(apiKey || '').trim();
     if (cleanKey) {
       if (this.safeStorage && this.safeStorage.isEncryptionAvailable()) {
@@ -49,16 +50,70 @@ class AiAssistantService {
     return true;
   }
 
+  async _discoverAvailableModels(apiKey) {
+    const now = Date.now();
+    if (this._discoveredCache.key === apiKey && this._discoveredCache.models.length && (now - this._discoveredCache.ts) < 10 * 60 * 1000) {
+      return this._discoveredCache.models;
+    }
+    try {
+      const url = `${GEMINI_API_BASE}?key=${encodeURIComponent(apiKey)}&pageSize=100`;
+      const res = await fetch(url);
+      if (!res.ok) return [];
+      const json = await res.json();
+      const rawModels = Array.isArray(json.models) ? json.models : [];
+      const blocked = /(embedding|aqa|imagen|veo|tts|audio|robotics|computer-use|deep-research|vision-only|learnlm)/i;
+      const valid = rawModels
+        .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+        .map((m) => String(m.name || '').replace(/^models\//, ''))
+        .filter((name) => name.startsWith('gemini-') && !blocked.test(name));
+
+      const scoreModel = (name) => {
+        const verMatch = name.match(/gemini-(\d+)(?:\.(\d+))?/i);
+        const major = verMatch ? Number(verMatch[1]) : 0;
+        const minor = verMatch && verMatch[2] ? Number(verMatch[2]) : 0;
+        const verScore = major * 100 + minor * 10;
+        const isFlash = /flash/i.test(name);
+        const isLite = /lite/i.test(name);
+        const isPro = /pro/i.test(name);
+        const isExperimental = /(preview|exp|thinking)/i.test(name);
+        const isLatestAlias = /-latest$/i.test(name);
+        let tier = 0;
+        if (isFlash && !isLite) tier = 3000;
+        else if (isFlash && isLite) tier = 2500;
+        else if (isPro) tier = 2000;
+        else tier = 1000;
+        return tier + verScore + (isLatestAlias ? 5 : 0) - (isExperimental ? 150 : 0);
+      };
+
+      const sorted = [...new Set(valid)].sort((a, b) => scoreModel(b) - scoreModel(a));
+      if (sorted.length) {
+        this._discoveredCache = { key: apiKey, models: sorted, ts: now };
+      }
+      return sorted;
+    } catch {
+      return [];
+    }
+  }
+
   async _callGemini({ apiKey, model, systemInstruction, parts, jsonMode = false }) {
     const key = String(apiKey || '').trim();
     if (!key) throw new Error('Chưa nhập Gemini API Key! Hãy vào tab ⚙️ Cài đặt AI để dán API Key miễn phí từ Google AI Studio.');
 
-    const candidates = [model || 'gemini-2.5-flash', 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(
-      (v, i, arr) => v && arr.indexOf(v) === i
-    );
+    const reqModel = String(model || 'auto').trim();
+    let candidates = [];
+    if (!reqModel || reqModel === 'auto') {
+      const discovered = await this._discoverAvailableModels(key);
+      candidates = [...discovered.slice(0, 4), 'gemini-3.8-flash', 'gemini-2.5-flash'];
+    } else {
+      candidates = [reqModel, 'gemini-3.8-flash'];
+    }
+    candidates = candidates.filter((v, i, arr) => v && v !== 'auto' && arr.indexOf(v) === i);
 
     let lastErr = null;
-    for (const m of candidates) {
+    let triedDiscoveryFallback = (!reqModel || reqModel === 'auto');
+
+    for (let i = 0; i < candidates.length; i++) {
+      const m = candidates[i];
       const url = `${GEMINI_API_BASE}/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(key)}`;
       const body = {
         contents: [{ role: 'user', parts }],
@@ -86,8 +141,19 @@ class AiAssistantService {
 
       const errText = await res.text();
       lastErr = new Error(`Gemini API lỗi (${res.status}): ${errText.slice(0, 300)}`);
-      // Chỉ thử model dự phòng nếu 404 (model không tồn tại); lỗi key sai (400/401/403) dừng ngay
-      if (res.status !== 404) break;
+      // Nếu 404 (model cũ bị Google ngừng hỗ trợ), tự động dò danh sách model sống mới nhất từ Google API
+      if (res.status === 404) {
+        if (!triedDiscoveryFallback) {
+          triedDiscoveryFallback = true;
+          const discovered = await this._discoverAvailableModels(key);
+          for (const dm of discovered.slice(0, 4)) {
+            if (!candidates.includes(dm)) candidates.push(dm);
+          }
+        }
+        continue;
+      }
+      // Lỗi key sai / hết hạn mức (400/401/403/429) dừng ngay
+      break;
     }
     throw lastErr || new Error('Không thể kết nối Gemini API.');
   }
@@ -97,7 +163,7 @@ class AiAssistantService {
     const { text, modelUsed } = await this._callGemini({
       apiKey: cfg.apiKey,
       model: cfg.model,
-      parts: [{ text: 'Trả lời ngắn gọn đúng 1 câu tiếng Việt: Kết nối Trợ lý Kho NGHIA KWA thành công!' }]
+      parts: [{ text: 'Trả lời ngắn gọn đúng 1 câu tiếng Việt: Meo~ Quản gia Mimi đã kết nối thành công với kho NGHIA KWA!' }]
     });
     return { ok: true, modelUsed, reply: text.trim() };
   }

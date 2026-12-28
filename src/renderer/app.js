@@ -2485,9 +2485,9 @@ async function openAiAssistantModal(tab = null) {
       <div class="form-group" style="margin-bottom:12px">
         <label>Mô hình AI (Model)</label>
         <select id="aiModelSelect">
-          <option value="gemini-2.5-flash" ${(cfg.model || 'gemini-2.5-flash') === 'gemini-2.5-flash' ? 'selected' : ''}>Gemini 2.5 Flash (Nhanh, miễn phí, đọc ảnh & tiếng Việt rất tốt — Khuyên dùng)</option>
-          <option value="gemini-2.0-flash" ${cfg.model === 'gemini-2.0-flash' ? 'selected' : ''}>Gemini 2.0 Flash (Dự phòng siêu nhanh)</option>
-          <option value="gemini-2.5-pro" ${cfg.model === 'gemini-2.5-pro' ? 'selected' : ''}>Gemini 2.5 Pro (Phân tích sâu chuyên nghiệp)</option>
+          <option value="auto" ${(!cfg.model || cfg.model === 'auto' || cfg.model === 'gemini-2.0-flash') ? 'selected' : ''}>✨ Tự động chọn Gemini mới nhất (Khuyên dùng — Không bao giờ lỗi 404)</option>
+          <option value="gemini-3.8-flash" ${cfg.model === 'gemini-3.8-flash' ? 'selected' : ''}>Gemini 3.8 Flash (Mới nhất, siêu nhanh, đọc ảnh & tiếng Việt rất tốt)</option>
+          <option value="gemini-2.5-flash" ${cfg.model === 'gemini-2.5-flash' ? 'selected' : ''}>Gemini 2.5 Flash (Dự phòng)</option>
         </select>
       </div>
       <div style="display:flex;gap:8px">
@@ -2627,14 +2627,14 @@ function applyAiParsedToVoucher() {
 
 async function testAiConfigUI() {
   const apiKey = document.getElementById('aiApiKeyInput')?.value?.trim() || '';
-  const model = document.getElementById('aiModelSelect')?.value || 'gemini-2.5-flash';
+  const model = document.getElementById('aiModelSelect')?.value || 'auto';
   const res = await callApi(window.api.aiTestConnection({ apiKey, model }));
   await appAlert(`${res.reply}\n(Model đang dùng: ${res.modelUsed})`, '🐱 Quản gia Mimi kết nối thành công');
 }
 
 async function saveAiConfigUI() {
   const apiKey = document.getElementById('aiApiKeyInput')?.value?.trim() || '';
-  const model = document.getElementById('aiModelSelect')?.value || 'gemini-2.5-flash';
+  const model = document.getElementById('aiModelSelect')?.value || 'auto';
   await callApi(window.api.aiSaveConfig({ apiKey, model }));
   showToast('🤖 Đã lưu cấu hình Trợ lý Kho AI!');
   openAiAssistantModal('chat');
