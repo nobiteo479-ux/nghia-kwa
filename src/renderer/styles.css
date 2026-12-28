@@ -227,3 +227,40 @@ input, select, textarea { padding: 6px 8px; border: 1px solid #cbd5e1; border-ra
   0%, 100% { transform: translateY(0) rotate(0deg); }
   50% { transform: translateY(10px) rotate(140deg); }
 }
+
+/* Khung hướng dẫn nhanh có ví dụ cho người mới ở đầu mỗi mục */
+.guide-banner {
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  border-left: 4px solid #0284c7;
+  border-radius: 6px;
+  padding: 9px 12px;
+  margin-bottom: 12px;
+  font-size: 12.5px;
+  color: #0c4a6e;
+  line-height: 1.5;
+}
+.guide-banner-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+}
+.guide-toggle-btn {
+  background: #e0f2fe;
+  color: #0369a1;
+  border: 1px solid #7dd3fc;
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.guide-toggle-btn:hover { background: #bae6fd; }
+.guide-banner-body { margin-top: 6px; }
+.guide-banner-body ul { margin: 4px 0 0 18px; padding: 0; }
+.guide-banner-body li { margin-bottom: 3px; }
+.guide-card-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; }
+.guide-card { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 12px; font-size: 13px; line-height: 1.5; }
+.guide-card h4 { margin: 0 0 6px; color: #0072bc; font-size: 13.5px; }

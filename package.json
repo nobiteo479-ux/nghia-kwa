@@ -1,6 +1,6 @@
 {
   "name": "nghia-kwa",
-  "version": "2.0.7",
+  "version": "2.0.14",
   "description": "NGHIA KWA - Phần mềm Quản lý Kho Desktop Offline dùng Electron + SQLite + Đồng bộ GitHub",
   "main": "src/main/main.js",
   "scripts": {
@@ -50,8 +50,7 @@
       "icon": "assets/icon.ico"
     },
     "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
+      "oneClick": true,
       "createDesktopShortcut": true,
       "shortcutName": "NGHIA KWA",
       "installerIcon": "assets/icon.ico",

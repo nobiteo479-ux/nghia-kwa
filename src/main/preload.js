@@ -9,6 +9,10 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.removeAllListeners('updater:status');
     ipcRenderer.on('updater:status', (_event, payload) => callback(payload));
   },
+  onSyncStatus: (callback) => {
+    ipcRenderer.removeAllListeners('sync:status');
+    ipcRenderer.on('sync:status', (_event, payload) => callback(payload));
+  },
 
   // Đăng nhập / Đăng ký / Phân quyền
   authGetPublicWarehouses: () => ipcRenderer.invoke('auth:getPublicWarehouses'),
@@ -38,16 +42,21 @@ contextBridge.exposeInMainWorld('api', {
   // Danh mục
   getMasterData: (whId) => ipcRenderer.invoke('master:getAll', whId),
   saveProduct: (payload) => ipcRenderer.invoke('master:saveProduct', payload),
+  deleteProduct: (id) => ipcRenderer.invoke('master:deleteProduct', id),
   renameProductCode: (payload) => ipcRenderer.invoke('master:renameProductCode', payload),
   savePartner: (p) => ipcRenderer.invoke('master:savePartner', p),
+  deletePartner: (id) => ipcRenderer.invoke('master:deletePartner', id),
   saveWarehouse: (w) => ipcRenderer.invoke('master:saveWarehouse', w),
   saveLocation: (l) => ipcRenderer.invoke('master:saveLocation', l),
+  deleteLocation: (id) => ipcRenderer.invoke('master:deleteLocation', id),
   saveUnit: (u) => ipcRenderer.invoke('master:saveUnit', u),
   deleteUnit: (id) => ipcRenderer.invoke('master:deleteUnit', id),
   saveGroup: (g) => ipcRenderer.invoke('master:saveGroup', g),
+  autoCategorizeProducts: () => ipcRenderer.invoke('master:autoCategorize'),
 
   // Chứng từ & Tính giá vốn
   createVoucher: (payload) => ipcRenderer.invoke('voucher:create', payload),
+  updateVoucher: (id, payload) => ipcRenderer.invoke('voucher:update', { id, payload }),
   deleteVoucher: (id) => ipcRenderer.invoke('voucher:delete', id),
   listVouchers: (filters) => ipcRenderer.invoke('voucher:list', filters),
   getVoucherDetail: (id) => ipcRenderer.invoke('voucher:detail', id),

@@ -129,6 +129,7 @@
           <button onclick="openNXTReport()">📊 Tổng hợp NXT (F5)</button>
           <button onclick="openQuickSearch()">🔍 Tìm nhanh vật tư (Ctrl+K)</button>
           <button onclick="openBarcodePrintModal()">🏷️ In tem mã vạch</button>
+          <button onclick="openUserGuideModal()">📖 Hướng dẫn</button>
           <button onclick="openAboutModal()">ℹ️ Thông tin</button>
         </div>
       </header>
@@ -159,6 +160,18 @@
 
 
   <!-- Hộp thoại Alert/Confirm nội bộ (thay thế native alert/confirm để tránh lỗi kẹt phím Electron Windows) -->
+  <!-- Modal chọn nhiều / tất cả hàng hóa đưa vào phiếu -->
+  <div id="multiPickOverlay" class="modal-overlay hidden" style="z-index:1800">
+    <div class="modal-box" style="width:min(860px, 94vw);max-height:88vh">
+      <div class="modal-header">
+        <h2 id="mpTitle">☑️ Chọn nhiều / Tất cả hàng hóa đưa vào phiếu</h2>
+        <button class="modal-close" onclick="closeMultiPickModal()">✕</button>
+      </div>
+      <div class="modal-body" id="mpBody"></div>
+      <div class="modal-footer" id="mpFooter"></div>
+    </div>
+  </div>
+
   <div id="dialogOverlay" class="modal-overlay hidden" style="z-index:2500">
     <div class="modal-box" style="width:min(460px, 92vw)">
       <div class="modal-header">

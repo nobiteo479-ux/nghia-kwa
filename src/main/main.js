@@ -62,7 +62,7 @@ function setupAutoUpdater() {
       buttons: ['Cập nhật ngay', 'Để sau']
     });
     if (res.response === 0) {
-      autoUpdater.quitAndInstall();
+      autoUpdater.quitAndInstall(true, true);
     }
   });
 
@@ -135,7 +135,7 @@ function registerIpcHandlers() {
     return { state: 'checking', message: 'Đã gửi yêu cầu kiểm tra cập nhật lên GitHub Releases.' };
   });
   safeHandle('app:installUpdate', () => {
-    autoUpdater.quitAndInstall();
+    autoUpdater.quitAndInstall(true, true);
     return true;
   });
 
@@ -215,8 +215,10 @@ function registerIpcHandlers() {
   // Danh mục
   safeHandle('master:getAll', (whId) => db.getMasterData(whId || null));
   safeHandle('master:saveProduct', ({ product, conversions }) => db.saveProduct(product, conversions, currentUsername()));
+  safeHandle('master:deleteProduct', (id) => db.deleteProduct(id, currentUsername()));
   safeHandle('master:renameProductCode', ({ productId, newCode }) => db.renameProductCode(productId, newCode, currentUsername()));
   safeHandle('master:savePartner', (p) => db.savePartner(p, currentUsername()));
+  safeHandle('master:deletePartner', (id) => db.deletePartner(id, currentUsername()));
   safeHandle('master:saveWarehouse', (w) => {
     const id = db.saveWarehouse(w, currentUsername(), activeSessionUser?.id || null);
     if (activeSessionUser) {
@@ -225,12 +227,15 @@ function registerIpcHandlers() {
     return { id, session: activeSessionUser };
   });
   safeHandle('master:saveLocation', (l) => db.saveLocation(l, currentUsername()));
+  safeHandle('master:deleteLocation', (id) => db.deleteLocation(id, currentUsername()));
   safeHandle('master:saveUnit', (u) => db.saveUnit(u));
   safeHandle('master:deleteUnit', (id) => db.deleteUnit(id));
   safeHandle('master:saveGroup', (g) => db.saveGroup(g));
+  safeHandle('master:autoCategorize', () => db.autoCategorizeProducts(currentUsername()));
 
   // Chứng từ & Tính giá vốn
   safeHandle('voucher:create', (payload) => db.createVoucher(payload, currentUsername()));
+  safeHandle('voucher:update', ({ id, payload }) => db.updateVoucher(id, payload, currentUsername()));
   safeHandle('voucher:delete', (id) => db.deleteVoucher(id, currentUsername()));
   safeHandle('voucher:list', (filters) => db.getVouchers(filters));
   safeHandle('voucher:detail', (id) => db.getVoucherDetail(id));
@@ -272,20 +277,69 @@ function registerIpcHandlers() {
   });
 }
 
+let autoSyncTimer = null;
+let autoSyncRunning = false;
+let isQuittingFinal = false;
+
+async function runSilentGitHubAutoSync(reason = 'timer') {
+  if (autoSyncRunning || !db || !githubSync) return;
+  const cfg = githubSync.loadConfig();
+  if (!cfg.owner || !cfg.repo || !cfg.token || cfg.autoSync === false) return;
+  autoSyncRunning = true;
+  try {
+    const res = await githubSync.backupToGitHub(db, path.join(dataDir, 'tmp'), false);
+    if (res && !res.skipped && mainWindow && !mainWindow.isDestroyed()) {
+      const timeStr = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+      mainWindow.webContents.send('sync:status', {
+        type: 'synced',
+        time: timeStr,
+        reason,
+        message: `☁️ Đã tự động sao lưu GitHub lúc ${timeStr}`
+      });
+    }
+  } catch {
+    // Offline hoặc lỗi mạng tạm thời: bỏ qua êm để không gián đoạn làm việc
+  } finally {
+    autoSyncRunning = false;
+  }
+}
+
+function setupAutoGitHubSync() {
+  if (autoSyncTimer) clearInterval(autoSyncTimer);
+  // Tự động kiểm tra và đồng bộ ngầm mỗi 20 phút (chỉ đẩy khi dữ liệu thay đổi)
+  autoSyncTimer = setInterval(() => { runSilentGitHubAutoSync('timer'); }, 20 * 60 * 1000);
+}
+
 app.whenReady().then(() => {
   initServices();
   registerIpcHandlers();
   createWindow();
   setupAutoUpdater();
+  setupAutoGitHubSync();
 });
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
+  if (isQuittingFinal) return;
+  if (autoSyncTimer) { clearInterval(autoSyncTimer); autoSyncTimer = null; }
   try {
     const comp = db?.getCompanyInfo();
     if (comp && comp.auto_backup_local) performLocalBackup();
   } catch {
-    // Bỏ qua lỗi khi thoát
+    // Bỏ qua lỗi sao lưu cục bộ
   }
+
+  const cfg = githubSync ? githubSync.loadConfig() : null;
+  if (cfg && cfg.owner && cfg.repo && cfg.token && cfg.autoSync !== false && db) {
+    event.preventDefault();
+    isQuittingFinal = true;
+    const timeout = new Promise((resolve) => setTimeout(resolve, 6000));
+    Promise.race([runSilentGitHubAutoSync('quit'), timeout]).finally(() => {
+      try { if (db) db.close(); } catch {}
+      app.quit();
+    });
+    return;
+  }
+  isQuittingFinal = true;
   if (db) db.close();
 });
 

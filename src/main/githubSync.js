@@ -14,7 +14,7 @@ class GitHubSyncService {
 
   loadConfig() {
     if (!fs.existsSync(this.configPath)) {
-      return { owner: '', repo: '', branch: 'main', token: '', encryptionKey: '' };
+      return { owner: '', repo: '', branch: 'main', token: '', encryptionKey: '', autoSync: true };
     }
     const raw = JSON.parse(fs.readFileSync(this.configPath, 'utf8'));
     let token = '';
@@ -32,15 +32,16 @@ class GitHubSyncService {
       repo: raw.repo || '',
       branch: raw.branch || 'main',
       token,
-      encryptionKey: raw.encryptionKey || ''
+      encryptionKey: raw.encryptionKey || '',
+      autoSync: raw.autoSync !== false
     };
   }
 
-  saveConfig({ owner, repo, branch = 'main', token, encryptionKey = '' }) {
+  saveConfig({ owner, repo, branch = 'main', token, encryptionKey = '', autoSync = true }) {
     fs.mkdirSync(path.dirname(this.configPath), { recursive: true });
     const cleanOwner = (owner || '').replace(/^https?:\/\/github\.com\//i, '').replace(/\/+$/g, '').split('/')[0].trim();
     const cleanRepo = (repo || '').replace(/^https?:\/\/github\.com\/[^/]+\//i, '').replace(/\.git$/i, '').replace(/\/+$/g, '').trim();
-    const data = { owner: cleanOwner, repo: cleanRepo, branch: (branch || 'main').trim() || 'main', encryptionKey };
+    const data = { owner: cleanOwner, repo: cleanRepo, branch: (branch || 'main').trim() || 'main', encryptionKey, autoSync: autoSync !== false };
     if (token) {
       if (this.safeStorage && this.safeStorage.isEncryptionAvailable()) {
         data.tokenEncrypted = this.safeStorage.encryptString(token.trim()).toString('base64');

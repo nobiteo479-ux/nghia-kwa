@@ -96,13 +96,65 @@ class WarehouseDB {
       );
     }
 
-    const grpCount = this.db.prepare('SELECT COUNT(*) AS c FROM product_groups').get().c;
-    if (grpCount === 0) {
-      const ins = this.db.prepare('INSERT INTO product_groups (code, name) VALUES (?, ?)');
-      [['ONG', 'Ống nhựa uPVC / HDPE'], ['DHN', 'Đồng hồ nước'], ['PK', 'Phụ kiện (Co, Tê, Van, Măng sông)'], ['HC', 'Hóa chất & Vật tư xử lý']].forEach(
-        ([c, n]) => ins.run(c, n)
-      );
+    const insGrp = this.db.prepare('INSERT OR IGNORE INTO product_groups (code, name) VALUES (?, ?)');
+    [
+      ['ONG', 'Ống nhựa uPVC / HDPE'],
+      ['DHN', 'Đồng hồ nước'],
+      ['VAN', 'Van, Bơm & Thiết bị'],
+      ['PK', 'Phụ kiện (Co, Tê, Măng sông, Mặt bích)'],
+      ['VTP', 'Bu lông, Keo, Ron & Vật tư phụ'],
+      ['HC', 'Hóa chất & Vật tư xử lý'],
+    ].forEach(([c, n]) => insGrp.run(c, n));
+
+    // Tự động phân nhóm cho các vật tư chưa có nhóm (giữ nguyên các vật tư đã chọn nhóm thủ công)
+    this.autoCategorizeProducts('system');
+  }
+
+  autoCategorizeProducts(username = 'admin') {
+    const insGrp = this.db.prepare('INSERT OR IGNORE INTO product_groups (code, name) VALUES (?, ?)');
+    [
+      ['ONG', 'Ống nhựa uPVC / HDPE'],
+      ['DHN', 'Đồng hồ nước'],
+      ['VAN', 'Van, Bơm & Thiết bị'],
+      ['PK', 'Phụ kiện (Co, Tê, Măng sông, Mặt bích)'],
+      ['VTP', 'Bu lông, Keo, Ron & Vật tư phụ'],
+      ['HC', 'Hóa chất & Vật tư xử lý'],
+    ].forEach(([c, n]) => insGrp.run(c, n));
+
+    const groups = this.db.prepare('SELECT id, code FROM product_groups').all();
+    const gMap = new Map(groups.map((g) => [String(g.code).toUpperCase(), g.id]));
+    const ungrouped = this.db.prepare('SELECT id, name FROM products WHERE is_active = 1 AND group_id IS NULL').all();
+    if (!ungrouped.length) return { categorized: 0, remaining: 0 };
+
+    const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd').trim();
+    const pickGroupCode = (name) => {
+      const n = norm(name);
+      if (/(dong ho|hop bao ve|hop dong ho)/.test(n)) return 'DHN';
+      if (/^(ong|ong )/.test(n) || /ong (pvc|upvc|pe|hdpe|nhua|kem|thep|gang)/.test(n)) return 'ONG';
+      if (/^(van|bom|bet|phao|romine)/.test(n) || /(van khoa|van 1 chieu|van xa|van bi|van cong|van buom|romine|phao)/.test(n)) return 'VAN';
+      if (/(bulon|bu long|ron|keo|bang keo|long den|oc vit|tan inox)/.test(n)) return 'VTP';
+      if (/(hoa chat|clo|chlorine|phen|javen|pac)/.test(n)) return 'HC';
+      if (/(coude|manchon|tec|te|dau|moi|kep|nut|mat bich|kieng|rac co|dai|bu|chup|conse|coporation|hai dau|noi|mang song|co|bich)/.test(n)) return 'PK';
+      return null;
+    };
+
+    const upd = this.db.prepare('UPDATE products SET group_id = ? WHERE id = ?');
+    let categorized = 0;
+    const tx = this.db.transaction(() => {
+      for (const p of ungrouped) {
+        const code = pickGroupCode(p.name);
+        const gid = code ? gMap.get(code) : null;
+        if (gid) {
+          upd.run(gid, p.id);
+          categorized += 1;
+        }
+      }
+    });
+    tx();
+    if (categorized > 0 && username !== 'system') {
+      this.logAction(username, 'AUTO_GROUP', 'products', '', `Tự động phân nhóm ${categorized} vật tư`);
     }
+    return { categorized, remaining: ungrouped.length - categorized };
   }
 
   logAction(username, action, entity, entityId = '', detail = '') {
@@ -350,20 +402,44 @@ class WarehouseDB {
   }
 
   savePartner(partner, username = 'admin') {
-    if (partner.id) {
+    const clean = {
+      id: partner.id ? Number(partner.id) : undefined,
+      code: String(partner.code || '').trim(),
+      name: String(partner.name || '').trim(),
+      type: partner.type || 'BP',
+      phone: String(partner.phone || '').trim(),
+      address: String(partner.address || '').trim(),
+      tax_code: String(partner.tax_code || '').trim(),
+      note: String(partner.note || '').trim(),
+    };
+    if (!clean.code || !clean.name) throw new Error('Vui lòng nhập đủ Mã và Tên!');
+    if (clean.id) {
       this.db.prepare(`
         UPDATE partners SET code=@code, name=@name, type=@type, phone=@phone, address=@address, tax_code=@tax_code, note=@note
         WHERE id=@id
-      `).run(partner);
-      this.logAction(username, 'UPDATE', 'partners', partner.id, `${partner.code} - ${partner.name}`);
-      return partner.id;
+      `).run(clean);
+      this.logAction(username, 'UPDATE', 'partners', clean.id, `${clean.code} - ${clean.name}`);
+      return clean.id;
     }
     const id = this.db.prepare(`
       INSERT INTO partners (code, name, type, phone, address, tax_code, note)
       VALUES (@code, @name, @type, @phone, @address, @tax_code, @note)
-    `).run(partner).lastInsertRowid;
-    this.logAction(username, 'CREATE', 'partners', id, `${partner.code} - ${partner.name}`);
+    `).run(clean).lastInsertRowid;
+    this.logAction(username, 'CREATE', 'partners', id, `${clean.code} - ${clean.name}`);
     return id;
+  }
+
+  deletePartner(id, username = 'admin') {
+    const pid = Number(id);
+    const partner = this.db.prepare('SELECT id, code, name FROM partners WHERE id = ?').get(pid);
+    if (!partner) throw new Error('Không tìm thấy đối tượng cần xóa!');
+    const used = this.db.prepare('SELECT COUNT(*) AS c FROM vouchers WHERE partner_id = ?').get(pid).c;
+    if (used > 0) {
+      throw new Error(`Không thể xóa "${partner.code} - ${partner.name}" vì đang có ${used} chứng từ liên quan!`);
+    }
+    this.db.prepare('DELETE FROM partners WHERE id = ?').run(pid);
+    this.logAction(username, 'DELETE', 'partners', pid, `${partner.code} - ${partner.name}`);
+    return true;
   }
 
   saveWarehouse(wh, username = 'admin', assignUserId = null) {
@@ -380,9 +456,35 @@ class WarehouseDB {
   }
 
   saveLocation(loc, username = 'admin') {
-    const id = this.db.prepare('INSERT INTO warehouse_locations (warehouse_id, code, name, note) VALUES (@warehouse_id, @code, @name, @note)').run(loc).lastInsertRowid;
-    this.logAction(username, 'CREATE', 'warehouse_locations', id, `${loc.code} - ${loc.name}`);
+    const code = String(loc.code || '').trim().toUpperCase();
+    const name = String(loc.name || '').trim();
+    if (!code || !name) throw new Error('Vui lòng nhập đủ Mã vị trí và Tên vị trí!');
+    if (loc.id) {
+      this.db.prepare(
+        'UPDATE warehouse_locations SET warehouse_id = ?, code = ?, name = ?, note = ? WHERE id = ?'
+      ).run(Number(loc.warehouse_id), code, name, loc.note || '', Number(loc.id));
+      this.logAction(username, 'UPDATE', 'warehouse_locations', loc.id, `${code} - ${name}`);
+      return Number(loc.id);
+    }
+    const id = this.db.prepare(
+      'INSERT INTO warehouse_locations (warehouse_id, code, name, note) VALUES (?, ?, ?, ?)'
+    ).run(Number(loc.warehouse_id), code, name, loc.note || '').lastInsertRowid;
+    this.logAction(username, 'CREATE', 'warehouse_locations', id, `${code} - ${name}`);
     return id;
+  }
+
+  deleteLocation(id, username = 'admin') {
+    const lid = Number(id);
+    const loc = this.db.prepare('SELECT id, code, name FROM warehouse_locations WHERE id = ?').get(lid);
+    if (!loc) throw new Error('Không tìm thấy vị trí kho!');
+    const inItems = this.db.prepare('SELECT COUNT(*) AS c FROM voucher_items WHERE location_id = ? OR to_location_id = ?').get(lid, lid).c;
+    const inLedger = this.db.prepare('SELECT COUNT(*) AS c FROM stock_ledger WHERE location_id = ?').get(lid).c;
+    if (inItems > 0 || inLedger > 0) {
+      throw new Error(`Không thể xóa vị trí "${loc.code} - ${loc.name}" vì đang có chứng từ/tồn kho gắn với vị trí này!`);
+    }
+    this.db.prepare('DELETE FROM warehouse_locations WHERE id = ?').run(lid);
+    this.logAction(username, 'DELETE', 'warehouse_locations', lid, `${loc.code} - ${loc.name}`);
+    return true;
   }
 
   saveUnit(u) {
@@ -413,6 +515,24 @@ class WarehouseDB {
       'UPDATE products SET default_import_price = ?, default_export_price = ? WHERE id = ?'
     ).run(Number(importPrice || 0), Number(exportPrice || 0), Number(id));
     this.logAction(username, 'UPDATE_PRICE', 'products', id, `Giá nhập: ${importPrice}, Giá bán: ${exportPrice}`);
+    return true;
+  }
+
+  deleteProduct(id, username = 'admin') {
+    const pid = Number(id);
+    const prod = this.db.prepare('SELECT id, code, name FROM products WHERE id = ?').get(pid);
+    if (!prod) throw new Error('Không tìm thấy vật tư cần xóa!');
+    const inVoucher = this.db.prepare('SELECT COUNT(*) AS c FROM voucher_items WHERE product_id = ? OR to_product_id = ?').get(pid, pid).c;
+    const inLedger = this.db.prepare('SELECT COUNT(*) AS c FROM stock_ledger WHERE product_id = ?').get(pid).c;
+    if (inVoucher > 0 || inLedger > 0) {
+      throw new Error(`Không thể xóa "${prod.code} - ${prod.name}" vì vật tư này đã có phát sinh phiếu nhập/xuất trong sổ kho!`);
+    }
+    const tx = this.db.transaction(() => {
+      this.db.prepare('DELETE FROM product_unit_conversions WHERE product_id = ?').run(pid);
+      this.db.prepare('DELETE FROM products WHERE id = ?').run(pid);
+      this.logAction(username, 'DELETE', 'products', pid, `${prod.code} - ${prod.name}`);
+    });
+    tx();
     return true;
   }
 
@@ -495,6 +615,91 @@ class WarehouseDB {
 
       this.logAction(username, 'CREATE', 'vouchers', vId, `${voucherNo} (${voucher_type}) - Tổng: ${totalAmount}`);
       return { id: vId, voucher_no: voucherNo };
+    });
+
+    return tx();
+  }
+
+  updateVoucher(voucherId, payload, username = 'admin') {
+    const vid = Number(voucherId);
+    const existing = this.db.prepare('SELECT * FROM vouchers WHERE id = ?').get(vid);
+    if (!existing) throw new Error('Không tìm thấy chứng từ để cập nhật!');
+    const { voucher_type, voucher_date, partner_id, warehouse_id, to_warehouse_id, note, items } = payload;
+    if (!items || items.length === 0) throw new Error('Phiếu phải có ít nhất 1 dòng hàng hóa!');
+    this._checkLockDate(existing.voucher_date);
+    this._checkLockDate(voucher_date);
+
+    const vType = voucher_type || existing.voucher_type;
+    if (vType === 'CK' && (!to_warehouse_id || Number(to_warehouse_id) === Number(warehouse_id))) {
+      const hasLocTransfer = items.some((i) => i.to_location_id && i.to_location_id !== i.location_id);
+      if (!hasLocTransfer) throw new Error('Phiếu chuyển kho cần chọn Kho đích hoặc Vị trí đích khác nguồn!');
+    }
+
+    const tx = this.db.transaction(() => {
+      let totalAmount = 0;
+      for (const it of items) {
+        totalAmount += Math.abs(Number(it.qty_input || 0)) * Number(it.unit_price || 0);
+      }
+
+      this.db.prepare(`
+        UPDATE vouchers
+        SET voucher_date = ?, partner_id = ?, warehouse_id = ?, to_warehouse_id = ?, note = ?, total_amount = ?
+        WHERE id = ?
+      `).run(voucher_date, partner_id || null, warehouse_id, to_warehouse_id || null, note || '', totalAmount, vid);
+
+      this.db.prepare('DELETE FROM stock_ledger WHERE voucher_id = ?').run(vid);
+      this.db.prepare('DELETE FROM voucher_items WHERE voucher_id = ?').run(vid);
+
+      const insItem = this.db.prepare(`
+        INSERT INTO voucher_items (voucher_id, product_id, to_product_id, unit_id, conversion_rate, qty_input, qty_base, to_qty_base, unit_price, amount, location_id, to_location_id, note)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const insLedger = this.db.prepare(`
+        INSERT INTO stock_ledger (voucher_id, voucher_item_id, voucher_no, voucher_type, voucher_date, warehouse_id, location_id, product_id, qty_in, qty_out, unit_cost, amount_in, amount_out)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+
+      const voucherNo = existing.voucher_no;
+      for (const it of items) {
+        const rate = Number(it.conversion_rate || 1);
+        const qtyInput = Number(it.qty_input);
+        const qtyBase = qtyInput * rate;
+        const priceInput = Number(it.unit_price || 0);
+        const unitCostBase = rate > 0 ? priceInput / rate : 0;
+        const amount = Math.abs(qtyInput) * priceInput;
+        const toQtyBase = Number(it.to_qty_base || qtyBase);
+
+        const itemId = insItem.run(
+          vid, it.product_id, it.to_product_id || null, it.unit_id, rate,
+          qtyInput, qtyBase, toQtyBase, priceInput, amount,
+          it.location_id || null, it.to_location_id || null, it.note || ''
+        ).lastInsertRowid;
+
+        if (vType === 'DK' || vType === 'PN' || vType === 'MH') {
+          insLedger.run(vid, itemId, voucherNo, vType, voucher_date, warehouse_id, it.location_id || null, it.product_id, qtyBase, 0, unitCostBase, amount, 0);
+        } else if (vType === 'PX') {
+          insLedger.run(vid, itemId, voucherNo, vType, voucher_date, warehouse_id, it.location_id || null, it.product_id, 0, qtyBase, unitCostBase, 0, amount);
+        } else if (vType === 'CK') {
+          const destWh = to_warehouse_id || warehouse_id;
+          insLedger.run(vid, itemId, voucherNo, vType, voucher_date, warehouse_id, it.location_id || null, it.product_id, 0, qtyBase, unitCostBase, 0, amount);
+          insLedger.run(vid, itemId, voucherNo, vType, voucher_date, destWh, it.to_location_id || null, it.product_id, qtyBase, 0, unitCostBase, amount, 0);
+        } else if (vType === 'CM') {
+          if (!it.to_product_id) throw new Error('Chuyển mã yêu cầu chọn Mã hàng đích!');
+          const destWh = to_warehouse_id || warehouse_id;
+          const newUnitCost = toQtyBase > 0 ? amount / toQtyBase : 0;
+          insLedger.run(vid, itemId, voucherNo, vType, voucher_date, warehouse_id, it.location_id || null, it.product_id, 0, qtyBase, unitCostBase, 0, amount);
+          insLedger.run(vid, itemId, voucherNo, vType, voucher_date, destWh, it.to_location_id || null, it.to_product_id, toQtyBase, 0, newUnitCost, amount, 0);
+        } else if (vType === 'KK') {
+          if (qtyBase > 0) {
+            insLedger.run(vid, itemId, voucherNo, vType, voucher_date, warehouse_id, it.location_id || null, it.product_id, qtyBase, 0, unitCostBase, amount, 0);
+          } else if (qtyBase < 0) {
+            insLedger.run(vid, itemId, voucherNo, vType, voucher_date, warehouse_id, it.location_id || null, it.product_id, 0, Math.abs(qtyBase), unitCostBase, 0, amount);
+          }
+        }
+      }
+
+      this.logAction(username, 'UPDATE', 'vouchers', vid, `Sửa phiếu ${voucherNo} (${vType}) - Tổng mới: ${totalAmount}`);
+      return { id: vid, voucher_no: voucherNo };
     });
 
     return tx();
