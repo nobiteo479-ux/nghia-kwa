@@ -1,0 +1,293 @@
+const { app, BrowserWindow, ipcMain, dialog, safeStorage } = require('electron');
+const { autoUpdater } = require('electron-updater');
+const path = require('path');
+const fs = require('fs');
+const WarehouseDB = require('./database');
+const GitHubSyncService = require('./githubSync');
+const { exportTableToExcel, importProductsFromExcel } = require('./excelService');
+
+let mainWindow;
+let db;
+let githubSync;
+let activeSessionUser = null;
+
+const dataDir = path.join(app.getPath('userData'), 'data');
+const dbPath = path.join(dataDir, 'kho_data.db');
+const localBackupDir = path.join(dataDir, 'backups');
+const githubConfigPath = path.join(dataDir, 'github_sync.json');
+
+function initServices() {
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(localBackupDir, { recursive: true });
+  db = new WarehouseDB(dbPath);
+  githubSync = new GitHubSyncService(githubConfigPath, safeStorage);
+}
+
+function sendUpdateStatus(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('updater:status', payload);
+  }
+}
+
+function setupAutoUpdater() {
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  autoUpdater.on('checking-for-update', () => {
+    sendUpdateStatus({ state: 'checking', message: 'Đang kiểm tra phiên bản mới trên GitHub...' });
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    sendUpdateStatus({ state: 'available', version: info.version, message: `Phát hiện phiên bản mới v${info.version}. Đang tải xuống...` });
+  });
+
+  autoUpdater.on('update-not-available', () => {
+    sendUpdateStatus({ state: 'up-to-date', message: `Bạn đang dùng phiên bản mới nhất (v${app.getVersion()}).` });
+  });
+
+  autoUpdater.on('download-progress', (p) => {
+    sendUpdateStatus({
+      state: 'downloading',
+      percent: Math.round(p.percent || 0),
+      message: `Đang tải bản cập nhật: ${Math.round(p.percent || 0)}%`
+    });
+  });
+
+  autoUpdater.on('update-downloaded', async (info) => {
+    sendUpdateStatus({ state: 'downloaded', version: info.version, message: `Đã tải xong v${info.version}. Sẵn sàng khởi động lại để cài đặt.` });
+    const res = await dialog.showMessageBox(mainWindow, {
+      type: 'info',
+      title: 'Sẵn sàng cập nhật phần mềm',
+      message: `Đã tải xong phiên bản v${info.version}. Dữ liệu kho của bạn được giữ nguyên 100%. Khởi động lại ngay để cập nhật?`,
+      buttons: ['Cập nhật ngay', 'Để sau']
+    });
+    if (res.response === 0) {
+      autoUpdater.quitAndInstall();
+    }
+  });
+
+  autoUpdater.on('error', (err) => {
+    sendUpdateStatus({ state: 'error', message: `Không thể kiểm tra cập nhật: ${err?.message || err}` });
+  });
+
+  if (app.isPackaged) {
+    setTimeout(() => {
+      autoUpdater.checkForUpdates().catch(() => {});
+    }, 4000);
+  }
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1366,
+    height: 820,
+    minWidth: 1100,
+    minHeight: 700,
+    title: 'NGHIA KWA - Quản Lý Kho Offline',
+    icon: path.join(__dirname, '../../assets/icon.ico'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+  mainWindow.setMenuBarVisibility(false);
+  mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'));
+}
+
+function performLocalBackup() {
+  if (!db) return null;
+  const stamp = new Date().toISOString().slice(0, 10);
+  const target = path.join(localBackupDir, `kho_data_${stamp}.db`);
+  db.createConsistentSnapshot(target);
+
+  const files = fs.readdirSync(localBackupDir)
+    .filter((f) => f.startsWith('kho_data_') && f.endsWith('.db'))
+    .sort();
+  while (files.length > 30) {
+    fs.unlinkSync(path.join(localBackupDir, files.shift()));
+  }
+  return target;
+}
+
+function currentUsername() {
+  return activeSessionUser ? activeSessionUser.username : 'admin';
+}
+
+function registerIpcHandlers() {
+  const safeHandle = (channel, fn) => {
+    ipcMain.handle(channel, async (event, ...args) => {
+      try {
+        return { ok: true, data: await fn(...args) };
+      } catch (err) {
+        return { ok: false, error: err.message || String(err) };
+      }
+    });
+  };
+
+  // Cập nhật phần mềm (GitHub Releases)
+  safeHandle('app:getVersion', () => app.getVersion());
+  safeHandle('app:checkUpdate', async () => {
+    if (!app.isPackaged) {
+      return { state: 'dev', message: `Đang chạy chế độ phát triển (v${app.getVersion()}). Tự động cập nhật hoạt động trên bản cài đặt .exe.` };
+    }
+    await autoUpdater.checkForUpdates();
+    return { state: 'checking', message: 'Đã gửi yêu cầu kiểm tra cập nhật lên GitHub Releases.' };
+  });
+  safeHandle('app:installUpdate', () => {
+    autoUpdater.quitAndInstall();
+    return true;
+  });
+
+  // Tài khoản & Đăng nhập / Tự đăng ký
+  safeHandle('auth:getPublicWarehouses', () => db.getPublicWarehouses());
+  safeHandle('auth:login', ({ username, password }) => {
+    activeSessionUser = db.loginUser(username, password);
+    return activeSessionUser;
+  });
+  safeHandle('auth:register', (payload) => {
+    activeSessionUser = db.registerUser(payload);
+    return activeSessionUser;
+  });
+  safeHandle('auth:logout', () => {
+    activeSessionUser = null;
+    return true;
+  });
+  safeHandle('auth:switchWarehouse', (warehouseId) => {
+    if (!activeSessionUser) throw new Error('Chưa đăng nhập');
+    activeSessionUser = db.setUserDefaultWarehouse(activeSessionUser.id, warehouseId);
+    return activeSessionUser;
+  });
+  safeHandle('auth:listUsers', () => db.getAllUsers());
+  safeHandle('auth:updateUser', (payload) => db.updateUserPermissions(payload, currentUsername()));
+
+  // Hệ thống
+  safeHandle('sys:getCompanyInfo', () => db.getCompanyInfo());
+  safeHandle('sys:updateCompanyInfo', (data) => db.updateCompanyInfo(data, currentUsername()));
+  safeHandle('sys:getAuditLogs', (limit) => db.getAuditLogs(limit));
+  safeHandle('sys:getDbPath', () => dbPath);
+
+  safeHandle('sys:backupLocalNow', async () => {
+    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+      title: 'Lưu bản sao lưu cơ sở dữ liệu',
+      defaultPath: `kho_data_${new Date().toISOString().slice(0, 10)}.db`,
+      filters: [{ name: 'SQLite Database', extensions: ['db'] }]
+    });
+    if (canceled || !filePath) return null;
+    db.createConsistentSnapshot(filePath);
+    db.logAction(currentUsername(), 'BACKUP_LOCAL', 'system', '', `Sao lưu cục bộ tới ${filePath}`);
+    return filePath;
+  });
+
+  safeHandle('sys:restoreLocalNow', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: 'Chọn file sao lưu (.db) để phục hồi',
+      filters: [{ name: 'SQLite Database', extensions: ['db'] }],
+      properties: ['openFile']
+    });
+    if (canceled || !filePaths.length) return null;
+    performLocalBackup();
+    db.close();
+    fs.copyFileSync(filePaths[0], dbPath);
+    for (const suffix of ['-wal', '-shm']) {
+      if (fs.existsSync(dbPath + suffix)) fs.unlinkSync(dbPath + suffix);
+    }
+    db = new WarehouseDB(dbPath);
+    return true;
+  });
+
+  // GitHub Sync
+  safeHandle('gh:loadConfig', () => githubSync.loadConfig());
+  safeHandle('gh:saveConfig', (cfg) => githubSync.saveConfig(cfg));
+  safeHandle('gh:testConnection', (cfg) => githubSync.testConnection(cfg));
+  safeHandle('gh:backupNow', (force) => githubSync.backupToGitHub(db, path.join(dataDir, 'tmp'), force));
+  safeHandle('gh:listSnapshots', () => githubSync.listSnapshots());
+  safeHandle('gh:restore', async (repoFilePath) => {
+    db.close();
+    try {
+      await githubSync.restoreFromGitHub(repoFilePath, dbPath, localBackupDir);
+    } finally {
+      db = new WarehouseDB(dbPath);
+    }
+    return true;
+  });
+
+  // Danh mục
+  safeHandle('master:getAll', (whId) => db.getMasterData(whId || null));
+  safeHandle('master:saveProduct', ({ product, conversions }) => db.saveProduct(product, conversions, currentUsername()));
+  safeHandle('master:renameProductCode', ({ productId, newCode }) => db.renameProductCode(productId, newCode, currentUsername()));
+  safeHandle('master:savePartner', (p) => db.savePartner(p, currentUsername()));
+  safeHandle('master:saveWarehouse', (w) => {
+    const id = db.saveWarehouse(w, currentUsername(), activeSessionUser?.id || null);
+    if (activeSessionUser) {
+      activeSessionUser = db.setUserDefaultWarehouse(activeSessionUser.id, activeSessionUser.default_warehouse_id || id);
+    }
+    return { id, session: activeSessionUser };
+  });
+  safeHandle('master:saveLocation', (l) => db.saveLocation(l, currentUsername()));
+  safeHandle('master:saveUnit', (u) => db.saveUnit(u));
+  safeHandle('master:saveGroup', (g) => db.saveGroup(g));
+
+  // Chứng từ & Tính giá vốn
+  safeHandle('voucher:create', (payload) => db.createVoucher(payload, currentUsername()));
+  safeHandle('voucher:delete', (id) => db.deleteVoucher(id, currentUsername()));
+  safeHandle('voucher:list', (filters) => db.getVouchers(filters));
+  safeHandle('voucher:detail', (id) => db.getVoucherDetail(id));
+  safeHandle('stock:calcCost', ({ fromDate, toDate }) => db.calculateWeightedAverageCost(fromDate, toDate, currentUsername()));
+
+  // Báo cáo
+  safeHandle('report:nxt', (filters) => db.getNXTReport(filters));
+  safeHandle('report:stockCard', (filters) => db.getStockCard(filters));
+  safeHandle('report:byLocation', (whId) => db.getStockByLocation(whId));
+  safeHandle('report:multiUnit', (whId) => db.getMultiUnitStockReport(whId));
+  safeHandle('report:dashboard', ({ year, warehouseId }) => db.getDashboardSummary(year, warehouseId));
+
+  // Excel & In ấn
+  safeHandle('excel:export', async ({ title, columns, rows }) => {
+    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+      title: 'Xuất báo cáo Excel',
+      defaultPath: `${title.replace(/[^a-zA-Z0-9_-]/g, '_')}_${new Date().toISOString().slice(0, 10)}.xlsx`,
+      filters: [{ name: 'Excel Workbook', extensions: ['xlsx'] }]
+    });
+    if (canceled || !filePath) return null;
+    const comp = db.getCompanyInfo();
+    await exportTableToExcel({ title, companyName: comp.name, columns, rows, filePath });
+    return filePath;
+  });
+
+  safeHandle('excel:importProducts', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: 'Chọn file Excel Danh mục Hàng hóa (Mã, Tên, ĐVT, Nhóm, Min, Max, Giá nhập)',
+      filters: [{ name: 'Excel Workbook', extensions: ['xlsx'] }],
+      properties: ['openFile']
+    });
+    if (canceled || !filePaths.length) return null;
+    return importProductsFromExcel(filePaths[0], db);
+  });
+
+  safeHandle('app:printCurrent', async (options = {}) => {
+    mainWindow.webContents.print({ silent: false, printBackground: true, ...options });
+    return true;
+  });
+}
+
+app.whenReady().then(() => {
+  initServices();
+  registerIpcHandlers();
+  createWindow();
+  setupAutoUpdater();
+});
+
+app.on('before-quit', () => {
+  try {
+    const comp = db?.getCompanyInfo();
+    if (comp && comp.auto_backup_local) performLocalBackup();
+  } catch {
+    // Bỏ qua lỗi khi thoát
+  }
+  if (db) db.close();
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
