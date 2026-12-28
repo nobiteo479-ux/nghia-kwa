@@ -103,7 +103,7 @@ class AiAssistantService {
     let candidates = [];
     if (!reqModel || reqModel === 'auto') {
       const discovered = await this._discoverAvailableModels(key);
-      candidates = [...discovered.slice(0, 4), 'gemini-3.8-flash', 'gemini-2.5-flash'];
+      candidates = [...discovered.slice(0, 6), 'gemini-3.8-flash', 'gemini-2.5-flash'];
     } else {
       candidates = [reqModel, 'gemini-3.8-flash'];
     }
@@ -126,11 +126,26 @@ class AiAssistantService {
         body.systemInstruction = { parts: [{ text: systemInstruction }] };
       }
 
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      });
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 25000);
+      let res;
+      try {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: ac.signal
+        });
+      } catch (netErr) {
+        clearTimeout(timer);
+        if (netErr && netErr.name === 'AbortError') {
+          lastErr = new Error('Kết nối tới Gemini quá chậm (quá 25 giây). Vui lòng thử lại sau ít giây.');
+          continue;
+        }
+        throw new Error('Không có kết nối Internet để gọi Quản gia Mimi (AI). Các chức năng quản lý kho offline vẫn hoạt động bình thường!');
+      } finally {
+        clearTimeout(timer);
+      }
 
       if (res.ok) {
         const json = await res.json();
@@ -140,19 +155,28 @@ class AiAssistantService {
       }
 
       const errText = await res.text();
-      lastErr = new Error(`Gemini API lỗi (${res.status}): ${errText.slice(0, 300)}`);
-      // Nếu 404 (model cũ bị Google ngừng hỗ trợ), tự động dò danh sách model sống mới nhất từ Google API
-      if (res.status === 404) {
+      if (res.status === 503) {
+        lastErr = new Error('Máy chủ Gemini đang tạm quá tải (503). Đã thử các model dự phòng nhưng đều đang bận, bạn đợi 5-10 giây rồi bấm lại nhé!');
+      } else if (res.status === 429) {
+        lastErr = new Error('Tạm hết lượt gọi miễn phí trong phút này (429). Bạn đợi khoảng 30 giây rồi hỏi lại Quản gia Mimi nhé!');
+      } else {
+        lastErr = new Error(`Gemini API lỗi (${res.status}): ${errText.slice(0, 300)}`);
+      }
+      // Nếu 404 (model cũ), 503 (quá tải tạm thời) hoặc 429 (bận/giới hạn model đó) -> tự nhảy sang model dự phòng tiếp theo
+      if (res.status === 404 || res.status === 503 || res.status === 429) {
         if (!triedDiscoveryFallback) {
           triedDiscoveryFallback = true;
           const discovered = await this._discoverAvailableModels(key);
-          for (const dm of discovered.slice(0, 4)) {
+          for (const dm of discovered.slice(0, 6)) {
             if (!candidates.includes(dm)) candidates.push(dm);
           }
         }
+        if (res.status === 503) {
+          await new Promise((r) => setTimeout(r, 600));
+        }
         continue;
       }
-      // Lỗi key sai / hết hạn mức (400/401/403/429) dừng ngay
+      // Lỗi key sai / không có quyền (400/401/403) dừng ngay
       break;
     }
     throw lastErr || new Error('Không thể kết nối Gemini API.');
@@ -176,7 +200,7 @@ class AiAssistantService {
     const today = new Date().toISOString().slice(0, 10);
     const firstDayMonth = `${today.slice(0, 7)}-01`;
     const nxtMonth = warehouseDB.getNXTReport({ from_date: firstDayMonth, to_date: today, warehouse_id: activeWarehouseId || null });
-    const recentVouchers = warehouseDB.listVouchers({ warehouse_id: activeWarehouseId || null }).slice(0, 25);
+    const recentVouchers = warehouseDB.getVouchers({ warehouse_id: activeWarehouseId || null, limit: 25 });
 
     const lowStock = nxtMonth.filter((r) => Number(r.min_stock) > 0 && Number(r.close_qty) < Number(r.min_stock)).slice(0, 25);
     const overStock = nxtMonth.filter((r) => Number(r.max_stock) > 0 && Number(r.close_qty) > Number(r.max_stock)).slice(0, 20);
@@ -186,15 +210,33 @@ class AiAssistantService {
       .sort((a, b) => Number(b.close_amt || 0) - Number(a.close_amt || 0))
       .slice(0, 20);
 
-    // Tìm thêm vật tư có tên/mã liên quan trực tiếp đến câu hỏi
+    // Tìm thêm vật tư có tên/mã liên quan trực tiếp đến câu hỏi (lọc từ hỏi thừa, ưu tiên khớp đủ từ khóa)
     const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
-    const qTokens = norm(question).replace(/([a-z])(\d)/g, '$1 $2').split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
-    const matchedProducts = qTokens.length
-      ? master.products.filter((p) => {
-          const hay = norm(`${p.code} ${p.name} ${p.group_name || ''}`);
-          return qTokens.some((t) => hay.includes(t));
-        }).slice(0, 35)
+    const stopWords = new Set(['co', 'bao', 'nhieu', 'loai', 'trong', 'kho', 'con', 'khong', 'nao', 'nhung', 'cac', 'la', 'gi', 'cua', 'cho', 'xem', 'liet', 'ke', 'tim', 'kiem', 'ton', 'vat', 'tu', 'hang', 'hoa', 'ma', 'hien', 'tai', 'nay', 'thang', 'nam', 'nay', 'toi', 'anh', 'chi', 'em', 'mimi', 'hoi', 'biet', 'voi', 'duoc', 'hay', 'can', 'mua', 'xuat', 'nhap']);
+    const rawTokens = norm(question).replace(/([a-z])(\d)/g, '$1 $2').split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
+    const qTokens = rawTokens.filter((t) => !stopWords.has(t));
+    const scoredProducts = qTokens.length
+      ? master.products
+          .map((p) => {
+            const hay = norm(`${p.code} ${p.name} ${p.group_name || ''}`);
+            const hits = qTokens.filter((t) => hay.includes(t)).length;
+            return { p, hits };
+          })
+          .filter((x) => x.hits > 0)
+          .sort((a, b) => b.hits - a.hits)
       : [];
+    const exactAll = qTokens.length > 1 ? scoredProducts.filter((x) => x.hits === qTokens.length) : [];
+    const matchedAll = exactAll.length > 0 ? exactAll : scoredProducts;
+    const matchedProducts = matchedAll.slice(0, 120).map((x) => x.p);
+
+    // Thống kê tổng số mã theo từng nhóm hàng
+    const groupMap = {};
+    for (const p of master.products) {
+      const g = p.group_name || 'Chưa phân nhóm';
+      if (!groupMap[g]) groupMap[g] = { nhom: g, so_ma: 0, ma_con_ton: 0 };
+      groupMap[g].so_ma += 1;
+      if (Number(p.current_stock || 0) > 0) groupMap[g].ma_con_ton += 1;
+    }
 
     const activeWh = master.warehouses.find((w) => w.id === activeWarehouseId);
 
@@ -213,6 +255,8 @@ class AiAssistantService {
       phat_sinh_thang_nay: activeItems.slice(0, 40).map((r) => ({ ma: r.code, ten: r.name, dvt: r.unit_name, ton_dau: r.open_qty, nhap: r.in_qty, xuat: r.out_qty, ton_cuoi: r.close_qty, gia_tri_ton: r.close_amt })),
       vat_tu_ton_khong_xuat_thang_nay: slowMoving.map((r) => ({ ma: r.code, ten: r.name, dvt: r.unit_name, ton: r.close_qty, gia_tri: r.close_amt })),
       chung_tu_gan_day: recentVouchers.map((v) => ({ so_phieu: v.voucher_no, loai: v.voucher_type, ngay: v.voucher_date, doi_tuong: v.partner_name || '', dien_giai: v.note || '', tong_tien: v.total_amount })),
+      thong_ke_theo_nhom: Object.values(groupMap),
+      tong_so_ma_khop_tu_khoa: matchedAll.length,
       vat_tu_khop_tu_khoa_cau_hoi: matchedProducts.map((p) => ({ ma: p.code, ten: p.name, nhom: p.group_name || '', dvt: p.base_unit_name, gia_nhap: p.default_import_price, ton_hien_tai: p.current_stock }))
     });
   }

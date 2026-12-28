@@ -2407,12 +2407,12 @@ let aiSelectedImage = null;
 let aiLastParsedVoucher = null;
 let aiChatHistory = [];
 
-async function openAiAssistantModal(tab = null) {
+async function openAiAssistantModal(tab = null, silent = false) {
   const cfg = await callApi(window.api.aiLoadConfig());
   if (tab) aiCurrentTab = tab;
   else if (!cfg.apiKey) aiCurrentTab = 'settings';
 
-  const tabBtn = (id, label) => `<button type="button" class="btn ${aiCurrentTab === id ? 'btn-primary' : 'btn-secondary'}" style="padding:6px 12px;font-size:13px" onclick="openAiAssistantModal('${id}')">${label}</button>`;
+  const tabBtn = (id, label) => `<button type="button" class="btn ${aiCurrentTab === id ? 'btn-primary' : 'btn-secondary'}" style="padding:6px 12px;font-size:13px" onclick="openAiAssistantModal('${id}', true)">${label}</button>`;
 
   let contentHtml = '';
   if (aiCurrentTab === 'chat') {
@@ -2457,7 +2457,7 @@ async function openAiAssistantModal(tab = null) {
           <div style="display:flex;gap:6px;align-items:center">
             <button type="button" class="btn btn-secondary" style="padding:6px 10px" onclick="pickAiVoucherImageUI()">📷 Chọn ảnh...</button>
             <span id="aiImgName" style="font-size:12px;color:#475569;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${aiSelectedImage ? escHtml(aiSelectedImage.fileName) : 'Chưa chọn ảnh'}</span>
-            ${aiSelectedImage ? `<button type="button" class="btn-mini" onclick="aiSelectedImage=null;openAiAssistantModal('voucher')">✕</button>` : ''}
+            ${aiSelectedImage ? `<button type="button" class="btn-mini" onclick="aiSelectedImage=null;openAiAssistantModal('voucher', true)">✕</button>` : ''}
           </div>
         </div>
       </div>
@@ -2480,7 +2480,10 @@ async function openAiAssistantModal(tab = null) {
       </div>
       <div class="form-group" style="margin-bottom:10px">
         <label>Gemini API Key *</label>
-        <input type="password" id="aiApiKeyInput" value="${escHtml(cfg.apiKey || '')}" placeholder="AIzaSy..." />
+        <div style="display:flex;gap:6px">
+          <input type="password" id="aiApiKeyInput" style="flex:1" value="${escHtml(cfg.apiKey || '')}" placeholder="AIzaSy..." />
+          <button type="button" class="btn btn-secondary" style="padding:6px 10px" onclick="const i=document.getElementById('aiApiKeyInput');if(i)i.type=i.type==='password'?'text':'password';" title="Hiện/Ẩn khóa">👁️</button>
+        </div>
       </div>
       <div class="form-group" style="margin-bottom:12px">
         <label>Mô hình AI (Model)</label>
@@ -2491,13 +2494,13 @@ async function openAiAssistantModal(tab = null) {
         </select>
       </div>
       <div style="display:flex;gap:8px">
-        <button type="button" class="btn btn-primary" onclick="testAiConfigUI()">🔍 Kiểm tra kết nối AI</button>
+        <button type="button" id="btnTestAiCfg" class="btn btn-primary" onclick="testAiConfigUI()">🔍 Kiểm tra kết nối & Tự lưu</button>
         <button type="button" class="btn btn-success" onclick="saveAiConfigUI()">💾 Lưu cấu hình AI</button>
       </div>
     `;
   }
 
-  setMimiState('excited', 'Dạ, Quản gia Mimi nghe đây ạ! 🐱');
+  if (!silent) setMimiState('excited', 'Dạ, Quản gia Mimi nghe đây ạ! 🐱');
   openModal('🐱 Quản gia Mimi — Trợ lý Kho AI (Gemini)', `
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;padding-bottom:8px;border-bottom:1px solid #e2e8f0">
       ${tabBtn('chat', '💬 Hỏi đáp & Phân tích kho')}
@@ -2530,7 +2533,7 @@ async function sendAiQuestionUI() {
   } catch {
     aiChatHistory.pop();
   } finally {
-    openAiAssistantModal('chat');
+    openAiAssistantModal('chat', true);
     const box = document.getElementById('aiChatBox');
     if (box) box.scrollTop = box.scrollHeight;
   }
@@ -2628,8 +2631,18 @@ function applyAiParsedToVoucher() {
 async function testAiConfigUI() {
   const apiKey = document.getElementById('aiApiKeyInput')?.value?.trim() || '';
   const model = document.getElementById('aiModelSelect')?.value || 'auto';
-  const res = await callApi(window.api.aiTestConnection({ apiKey, model }));
-  await appAlert(`${res.reply}\n(Model đang dùng: ${res.modelUsed})`, '🐱 Quản gia Mimi kết nối thành công');
+  const btn = document.getElementById('btnTestAiCfg');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang kiểm tra kết nối...'; }
+  setMimiState('thinking', 'Đợi Quản gia Mimi gọi sang máy chủ Google nha! 🔍');
+  try {
+    const res = await callApi(window.api.aiTestConnection({ apiKey, model }));
+    await callApi(window.api.aiSaveConfig({ apiKey, model }));
+    setMimiState('excited', 'Kết nối thành công rồi ạ! 🐱✨');
+    await appAlert(`${res.reply}\n(Model đang dùng: ${res.modelUsed})\n\n✅ Đã tự động lưu cấu hình API Key an toàn trên máy!`, '🐱 Quản gia Mimi kết nối thành công');
+    openAiAssistantModal('chat', true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🔍 Kiểm tra kết nối & Tự lưu'; }
+  }
 }
 
 async function saveAiConfigUI() {
@@ -2637,7 +2650,7 @@ async function saveAiConfigUI() {
   const model = document.getElementById('aiModelSelect')?.value || 'auto';
   await callApi(window.api.aiSaveConfig({ apiKey, model }));
   showToast('🤖 Đã lưu cấu hình Trợ lý Kho AI!');
-  openAiAssistantModal('chat');
+  openAiAssistantModal('chat', true);
 }
 
 // ==================== QUẢN GIA MIMI AI PET CONTROLLER ====================
