@@ -8,6 +8,7 @@ class AiAssistantService {
     this.configPath = configPath;
     this.safeStorage = safeStorage;
     this._discoveredCache = { key: '', models: [], ts: 0 };
+    this._lastWorkingModel = '';
   }
 
   loadConfig() {
@@ -65,7 +66,7 @@ class AiAssistantService {
       const valid = rawModels
         .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
         .map((m) => String(m.name || '').replace(/^models\//, ''))
-        .filter((name) => name.startsWith('gemini-') && !blocked.test(name));
+        .filter((name) => name.startsWith('gemini-') && !blocked.test(name) && !/^gemini-2\.(0|5)-/i.test(name));
 
       const scoreModel = (name) => {
         const verMatch = name.match(/gemini-(\d+)(?:\.(\d+))?/i);
@@ -101,11 +102,12 @@ class AiAssistantService {
 
     const reqModel = String(model || 'auto').trim();
     let candidates = [];
-    if (!reqModel || reqModel === 'auto') {
+    const effectiveReq = /^gemini-2\.(0|5)-/i.test(reqModel) ? 'auto' : reqModel;
+    if (!effectiveReq || effectiveReq === 'auto') {
       const discovered = await this._discoverAvailableModels(key);
-      candidates = [...discovered.slice(0, 6), 'gemini-3.8-flash', 'gemini-2.5-flash'];
+      candidates = [this._lastWorkingModel, ...discovered.slice(0, 6), 'gemini-3.5-flash-lite', 'gemini-3.8-flash'];
     } else {
-      candidates = [reqModel, 'gemini-3.8-flash'];
+      candidates = [effectiveReq, this._lastWorkingModel, 'gemini-3.5-flash-lite', 'gemini-3.8-flash'];
     }
     candidates = candidates.filter((v, i, arr) => v && v !== 'auto' && arr.indexOf(v) === i);
 
@@ -151,6 +153,7 @@ class AiAssistantService {
         const json = await res.json();
         const text = json?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
         if (!text) throw new Error('AI không trả về nội dung. Vui lòng thử lại.');
+        this._lastWorkingModel = m;
         return { text, modelUsed: m };
       }
 
@@ -159,7 +162,7 @@ class AiAssistantService {
         lastErr = new Error('Máy chủ Gemini đang tạm quá tải (503). Đã thử các model dự phòng nhưng đều đang bận, bạn đợi 5-10 giây rồi bấm lại nhé!');
       } else if (res.status === 429) {
         lastErr = new Error('Tạm hết lượt gọi miễn phí trong phút này (429). Bạn đợi khoảng 30 giây rồi hỏi lại Quản gia Mimi nhé!');
-      } else {
+      } else if (!(res.status === 404 && lastErr)) {
         lastErr = new Error(`Gemini API lỗi (${res.status}): ${errText.slice(0, 300)}`);
       }
       // Nếu 404 (model cũ), 503 (quá tải tạm thời) hoặc 429 (bận/giới hạn model đó) -> tự nhảy sang model dự phòng tiếp theo
@@ -210,22 +213,52 @@ class AiAssistantService {
       .sort((a, b) => Number(b.close_amt || 0) - Number(a.close_amt || 0))
       .slice(0, 20);
 
-    // Tìm thêm vật tư có tên/mã liên quan trực tiếp đến câu hỏi (lọc từ hỏi thừa, ưu tiên khớp đủ từ khóa)
+    // Tìm thêm vật tư có tên/mã liên quan trực tiếp đến câu hỏi (có từ điển tiếng lóng ngành cấp nước)
     const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
-    const stopWords = new Set(['co', 'bao', 'nhieu', 'loai', 'trong', 'kho', 'con', 'khong', 'nao', 'nhung', 'cac', 'la', 'gi', 'cua', 'cho', 'xem', 'liet', 'ke', 'tim', 'kiem', 'ton', 'vat', 'tu', 'hang', 'hoa', 'ma', 'hien', 'tai', 'nay', 'thang', 'nam', 'nay', 'toi', 'anh', 'chi', 'em', 'mimi', 'hoi', 'biet', 'voi', 'duoc', 'hay', 'can', 'mua', 'xuat', 'nhap']);
+    const waterSynonyms = {
+      co: ['co', 'coude', 'cut'],
+      cut: ['cut', 'coude', 'co'],
+      coude: ['coude', 'co', 'cut'],
+      noi: ['noi', 'manchon', 'mang'],
+      manchon: ['manchon', 'noi'],
+      te: ['te', 'tee'],
+      tee: ['tee', 'te'],
+      racco: ['racco', 'rac'],
+      rac: ['rac', 'racco'],
+      giam: ['giam', 'thu', 'con', 'reduction'],
+      thu: ['thu', 'giam', 'con'],
+      dh: ['dh', 'dhn', 'dong ho'],
+      dhn: ['dhn', 'dong ho'],
+      dong: ['dong', 'dhn'],
+      bich: ['bich', 'flange'],
+      dai: ['dai', 'khoi thuy'],
+      bit: ['bit', 'bouchon', 'nap'],
+      nut: ['nut', 'bit', 'bouchon'],
+      pvc: ['pvc', 'upvc'],
+      pe: ['pe', 'hdpe'],
+      hdpe: ['hdpe', 'pe'],
+      van: ['van', 'khoa']
+    };
+    const stopWords = new Set(['bao', 'nhieu', 'loai', 'trong', 'kho', 'con', 'khong', 'nao', 'nhung', 'cac', 'la', 'gi', 'cua', 'cho', 'xem', 'liet', 'ke', 'tim', 'kiem', 'ton', 'vat', 'tu', 'hang', 'hoa', 'ma', 'hien', 'tai', 'nay', 'thang', 'nam', 'toi', 'anh', 'chi', 'em', 'mimi', 'hoi', 'biet', 'voi', 'duoc', 'hay', 'can', 'mua', 'xuat', 'nhap', 'tinh', 'tien', 'gia', 'bao', 'nhieu', 'mo', 'lap', 'phieu', 'cao', 'lam', 'giup', 'di']);
     const rawTokens = norm(question).replace(/([a-z])(\d)/g, '$1 $2').split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
     const qTokens = rawTokens.filter((t) => !stopWords.has(t));
-    const scoredProducts = qTokens.length
+    // Giữ lại token số (VD: 90, 60, 34, 27, 21) để lọc đúng quy cách phi
+    const tokenGroups = qTokens.map((t) => waterSynonyms[t] || [t]);
+
+    const scoredProducts = tokenGroups.length
       ? master.products
           .map((p) => {
             const hay = norm(`${p.code} ${p.name} ${p.group_name || ''}`);
-            const hits = qTokens.filter((t) => hay.includes(t)).length;
+            let hits = 0;
+            for (const alts of tokenGroups) {
+              if (alts.some((alt) => hay.includes(alt))) hits += 1;
+            }
             return { p, hits };
           })
           .filter((x) => x.hits > 0)
           .sort((a, b) => b.hits - a.hits)
       : [];
-    const exactAll = qTokens.length > 1 ? scoredProducts.filter((x) => x.hits === qTokens.length) : [];
+    const exactAll = tokenGroups.length > 1 ? scoredProducts.filter((x) => x.hits === tokenGroups.length) : [];
     const matchedAll = exactAll.length > 0 ? exactAll : scoredProducts;
     const matchedProducts = matchedAll.slice(0, 120).map((x) => x.p);
 
@@ -250,6 +283,7 @@ class AiAssistantService {
         so_ma_duoi_muc_toi_thieu: dash.kpi.low_stock_count,
         nhap_xuat_theo_thang: dash.monthly
       },
+      danh_sach_doi_tuong: master.partners.map((p) => ({ ma: p.code, loai: p.type, ten: p.name })),
       vat_tu_duoi_toi_thieu: lowStock.map((r) => ({ ma: r.code, ten: r.name, dvt: r.unit_name, ton: r.close_qty, min: r.min_stock, max: r.max_stock })),
       vat_tu_vuot_toi_da: overStock.map((r) => ({ ma: r.code, ten: r.name, dvt: r.unit_name, ton: r.close_qty, max: r.max_stock })),
       phat_sinh_thang_nay: activeItems.slice(0, 40).map((r) => ({ ma: r.code, ten: r.name, dvt: r.unit_name, ton_dau: r.open_qty, nhap: r.in_qty, xuat: r.out_qty, ton_cuoi: r.close_qty, gia_tri_ton: r.close_amt })),
@@ -261,14 +295,94 @@ class AiAssistantService {
     });
   }
 
+  _resolveActionPayload(rawAction, warehouseDB, activeWarehouseId) {
+    if (!rawAction || typeof rawAction !== 'object' || !rawAction.type) return null;
+    const type = String(rawAction.type).toUpperCase().trim();
+    const out = { type, label: String(rawAction.label || '').trim() };
+
+    if (type === 'OPEN_VOUCHER') {
+      const vt = ['PX', 'PN', 'MH', 'CK', 'CM', 'KK'].includes(String(rawAction.voucher_type || '').toUpperCase())
+        ? String(rawAction.voucher_type).toUpperCase()
+        : 'PX';
+      out.voucher_type = vt;
+      out.note = String(rawAction.note || 'Lập nhanh bởi Quản gia Mimi').trim();
+      const master = warehouseDB.getMasterData(activeWarehouseId || null);
+      const prodByCode = new Map(master.products.map((p) => [String(p.code).toUpperCase(), p]));
+      const partnerByCode = new Map(master.partners.map((p) => [String(p.code).toUpperCase(), p]));
+      const mp = rawAction.partner_code ? partnerByCode.get(String(rawAction.partner_code).toUpperCase()) : null;
+      out.partner_id = mp ? mp.id : '';
+      out.partner_name = mp ? mp.name : '';
+      out.items = [];
+      for (const it of (Array.isArray(rawAction.items) ? rawAction.items : [])) {
+        const qty = Number(it.qty || 0);
+        if (qty <= 0) continue;
+        const prod = it.product_code ? prodByCode.get(String(it.product_code).toUpperCase().trim()) : null;
+        if (!prod) continue;
+        out.items.push({
+          product_id: prod.id,
+          code: prod.code,
+          name: prod.name,
+          unit_id: prod.base_unit_id,
+          unit_name: prod.base_unit_name,
+          qty,
+          unit_price: Number(it.unit_price) > 0 ? Number(it.unit_price) : Number(prod.default_import_price || 0)
+        });
+      }
+      if (!out.label) {
+        const vtNames = { PX: 'Phiếu Xuất kho', PN: 'Phiếu Nhập kho', MH: 'Phiếu Mua hàng', CK: 'Phiếu Chuyển kho', CM: 'Phiếu Chuyển mã', KK: 'Phiếu Kiểm kê' };
+        out.label = out.items.length ? `Mở ${vtNames[vt]} (${out.items.length} vật tư)` : `Mở ${vtNames[vt]}`;
+      }
+      return out;
+    }
+
+    const simpleLabels = {
+      OPEN_NXT_REPORT: 'Mở Báo cáo Tổng hợp Nhập – Xuất – Tồn',
+      OPEN_LOW_STOCK: 'Mở Báo cáo Vật tư dưới mức tồn tối thiểu',
+      OPEN_OVER_STOCK: 'Mở Báo cáo Vật tư vượt tồn tối đa',
+      OPEN_VOUCHER_LIST: 'Mở Danh sách Chứng từ',
+      OPEN_PRODUCTS: 'Mở Danh mục Hàng hóa / Vật tư',
+      OPEN_PARTNERS: 'Mở Danh mục Đối tượng (NCC / Đội thi công)',
+      OPEN_CLOUD_SYNC: 'Mở Đồng bộ đám mây (GitHub)',
+      OPEN_SAFE_VAULT: 'Mở Kho Sao lưu An toàn',
+      OPEN_QUICK_SEARCH: 'Mở Tìm nhanh vật tư & Thẻ kho',
+      OPEN_BARCODE: 'Mở In tem mã vạch',
+      OPEN_EXCEL_IMPORT: 'Mở Import Hàng hóa từ Excel',
+      OPEN_COMPANY_INFO: 'Mở Thông tin Công ty'
+    };
+    if (!simpleLabels[type]) return null;
+    if (!out.label) out.label = simpleLabels[type];
+    if (rawAction.voucher_type) out.voucher_type = String(rawAction.voucher_type).toUpperCase();
+    if (rawAction.partner_type) out.partner_type = String(rawAction.partner_type).toUpperCase();
+    return out;
+  }
+
   async askWarehouseQuestion(warehouseDB, activeWarehouseId, question) {
     const cfg = this.loadConfig();
     const ctx = this._buildWarehouseContext(warehouseDB, activeWarehouseId, question);
     const systemInstruction = [
       'Bạn là Quản gia Mimi — chú mèo thủ kho thông minh mặc vest, Trợ lý Kho AI của phần mềm NGHIA KWA (chuyên quản lý kho vật tư cấp nước). Xưng em hoặc Quản gia Mimi một cách thân thiện, lễ phép, chuyên nghiệp.',
       'Trả lời hoàn toàn bằng tiếng Việt rõ ràng, súc tích, thực tế cho thủ kho và quản lý.',
-      'CHỈ sử dụng con số từ dữ liệu kho JSON được cung cấp; không bịa đặt số liệu. Nếu kho chưa có phát sinh, nói rõ là chưa có.',
-      'Định dạng số tiền kiểu Việt Nam (VD: 1.250.000 đ) và trình bày gạch đầu dòng gọn gàng.'
+      'Từ điển ngành cấp nước: "co" / "cút" = Coude; "nối" = Manchon; "tê" = Tê/Tee; "rắc co" = Racco; "thu/giảm" = Côn/Giảm; "đh/đhn" = Đồng hồ nước; "bịt/nút" = Bịt/Bouchon.',
+      'CHỈ sử dụng con số từ dữ liệu kho JSON được cung cấp; không bịa đặt số liệu. Khi người dùng hỏi tính tiền (VD: tính tiền 10 co PVC 90), hãy lấy đúng gia_nhap × số lượng và ghi rõ phép tính + tổng tiền kiểu Việt Nam (VD: 350.000 đ). Nếu có nhiều cỡ phi, liệt kê từng cỡ kèm thành tiền.',
+      '',
+      'KHẢ NĂNG ĐIỀU KHIỂN TIỆN ÍCH TRONG APP NGHIA KWA:',
+      'Khi người dùng YÊU CẦU THỰC HIỆN HÀNH ĐỘNG (như: lập phiếu xuất/nhập/mua hàng/chuyển kho/chuyển mã/kiểm kê, mở báo cáo NXT, xem vật tư sắp hết, mở danh sách chứng từ, mở danh mục vật tư/đội thi công/NCC, mở đồng bộ đám mây, mở kho sao lưu an toàn, in tem mã vạch, nhập Excel, tìm nhanh vật tư, mở thông tin công ty), hãy trả lời ngắn gọn xác nhận rồi gắn ĐÚNG 1 thẻ lệnh JSON ở dòng cuối cùng theo định dạng:',
+      '[[MIMI_ACTION: {"type":"..."}]]',
+      'Danh sách các type hợp lệ:',
+      '- OPEN_VOUCHER: {"type":"OPEN_VOUCHER","voucher_type":"PX|PN|MH|CK|CM|KK","partner_code":"mã đối tượng nếu có","note":"diễn giải","items":[{"product_code":"mã VT-... chính xác từ JSON","qty":số_dương,"unit_price":0}]}',
+      '- OPEN_NXT_REPORT: {"type":"OPEN_NXT_REPORT"}',
+      '- OPEN_LOW_STOCK: {"type":"OPEN_LOW_STOCK"}',
+      '- OPEN_OVER_STOCK: {"type":"OPEN_OVER_STOCK"}',
+      '- OPEN_VOUCHER_LIST: {"type":"OPEN_VOUCHER_LIST","voucher_type":""|"PX"|"PN"|"MH"|"CK"|"CM"|"KK"}',
+      '- OPEN_PRODUCTS: {"type":"OPEN_PRODUCTS"}',
+      '- OPEN_PARTNERS: {"type":"OPEN_PARTNERS","partner_type":"SUPPLIER"|"DEPARTMENT"}',
+      '- OPEN_CLOUD_SYNC: {"type":"OPEN_CLOUD_SYNC"}',
+      '- OPEN_SAFE_VAULT: {"type":"OPEN_SAFE_VAULT"}',
+      '- OPEN_QUICK_SEARCH: {"type":"OPEN_QUICK_SEARCH"}',
+      '- OPEN_BARCODE: {"type":"OPEN_BARCODE"}',
+      '- OPEN_EXCEL_IMPORT: {"type":"OPEN_EXCEL_IMPORT"}',
+      '- OPEN_COMPANY_INFO: {"type":"OPEN_COMPANY_INFO"}',
+      'Chỉ gắn [[MIMI_ACTION: ...]] khi người dùng thực sự muốn mở chức năng hoặc lập phiếu; nếu chỉ hỏi thông tin/tính tiền thông thường thì KHÔNG gắn thẻ lệnh.'
     ].join('\n');
 
     const { text, modelUsed } = await this._callGemini({
@@ -276,10 +390,23 @@ class AiAssistantService {
       model: cfg.model,
       systemInstruction,
       parts: [
-        { text: `DỮ LIỆU KHO THỰC TẾ:\n${ctx}\n\nCÂU HỎI CỦA NGƯỜI DÙNG:\n${question}` }
+        { text: `DỮ LIỆU KHO THỰC TẾ:\n${ctx}\n\nCÂU HỎI / YÊU CẦU CỦA NGƯỜI DÙNG:\n${question}` }
       ]
     });
-    return { answer: text.trim(), modelUsed };
+
+    let answer = text.trim();
+    let action = null;
+    const match = answer.match(/\[\[MIMI_ACTION:\s*(\{[\s\S]*?\})\s*\]\]/i);
+    if (match) {
+      answer = answer.replace(match[0], '').trim();
+      try {
+        const parsedAct = JSON.parse(match[1]);
+        action = this._resolveActionPayload(parsedAct, warehouseDB, activeWarehouseId);
+      } catch {
+        action = null;
+      }
+    }
+    return { answer, modelUsed, action };
   }
 
   async parseVoucherFromInput(warehouseDB, activeWarehouseId, { voucherType = 'PX', textInput = '', imagePath = '' }) {
@@ -306,7 +433,7 @@ class AiAssistantService {
       '    { "product_code": "mã VT-... khớp nhất hoặc rỗng nếu không tìm thấy", "raw_name": "tên gốc người dùng ghi", "qty": số_lượng_dương, "unit_price": đơn_giá_nếu_có_hoặc_0 }',
       '  ]',
       '}',
-      'Lưu ý: ưu tiên ghép đúng quy cách kích thước (VD: PVC 90 khác PE 90, Coude khác Ống). Không tự bịa mã không có trong danh mục.'
+      'Lưu ý: hiểu tiếng lóng ngành nước (co/cút = Coude, nối = Manchon, tê = Tê/Tee, rắc co = Racco, thu/giảm = Côn/Giảm, đh/đhn = Đồng hồ nước) và ưu tiên ghép đúng quy cách kích thước (VD: PVC 90 khác PE 90). Không tự bịa mã không có trong danh mục.'
     ].join('\n');
 
     const parts = [

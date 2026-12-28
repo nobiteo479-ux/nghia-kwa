@@ -2407,6 +2407,10 @@ let aiSelectedImage = null;
 let aiLastParsedVoucher = null;
 let aiChatHistory = [];
 
+function formatAiChatText(raw) {
+  return escHtml(raw || '').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+}
+
 async function openAiAssistantModal(tab = null, silent = false) {
   const cfg = await callApi(window.api.aiLoadConfig());
   if (tab) aiCurrentTab = tab;
@@ -2417,24 +2421,25 @@ async function openAiAssistantModal(tab = null, silent = false) {
   let contentHtml = '';
   if (aiCurrentTab === 'chat') {
     const historyHtml = aiChatHistory.length
-      ? aiChatHistory.map((m) => `
+      ? aiChatHistory.map((m, idx) => `
           <div style="margin-bottom:10px;padding:9px 12px;border-radius:8px;${m.role === 'user' ? 'background:#eff6ff;border:1px solid #bfdbfe;margin-left:36px' : 'background:#f8fafc;border:1px solid #cbd5e1;margin-right:16px'}">
             <div style="font-size:11.5px;font-weight:700;color:${m.role === 'user' ? '#1d4ed8' : '#6d28d9'};margin-bottom:4px">${m.role === 'user' ? '👤 Bạn hỏi:' : `<img src="assets/mimi/mimi_idle.png" style="width:18px;height:18px;vertical-align:middle;border-radius:50%;margin-right:4px"/>Quản gia Mimi (${escHtml(m.model || 'Gemini')}):`}</div>
-            <div style="white-space:pre-wrap;font-size:13px;line-height:1.5;color:#0f172a">${escHtml(m.text)}</div>
+            <div style="white-space:pre-wrap;font-size:13px;line-height:1.55;color:#0f172a">${formatAiChatText(m.text)}</div>
+            ${m.action ? `<div style="margin-top:8px"><button type="button" class="btn btn-success" style="padding:5px 11px;font-size:12.5px" onclick="executeMimiActionByHistory(${idx})">⚡ ${escHtml(m.action.label || 'Thực hiện lệnh này')}</button></div>` : ''}
           </div>
         `).join('')
       : '<div style="text-align:center;color:#64748b;padding:24px 10px;font-size:13px"><img src="assets/mimi/mimi_idle.png" style="width:68px;height:68px;object-fit:contain;display:block;margin:0 auto 6px"/><b>Meo~ Quản gia Mimi nghe đây ạ!</b><br/>Hãy chọn một câu hỏi gợi ý bên trên hoặc hỏi bất kỳ điều gì về tồn kho, xuất nhập, vật tư sắp hết...</div>';
 
     contentHtml = `
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
-        <button type="button" class="btn-mini" onclick="askAiQuick('Vật tư nào đang dưới mức tồn tối thiểu cần mua bổ sung gấp?')">📉 Vật tư sắp hết?</button>
-        <button type="button" class="btn-mini" onclick="askAiQuick('Tóm tắt nhanh tình hình nhập - xuất - tồn tháng này của kho.')">📊 Tóm tắt tháng này</button>
-        <button type="button" class="btn-mini" onclick="askAiQuick('Liệt kê các vật tư đang tồn nhiều giá trị cao nhưng tháng này chưa xuất lần nào.')">🧊 Hàng tồn chậm luân chuyển</button>
-        <button type="button" class="btn-mini" onclick="askAiQuick('Thống kê các chứng từ xuất kho gần đây nhất và tổng giá trị.')">🧾 Xuất kho gần đây</button>
+        <button type="button" class="btn-mini" onclick="askAiQuick('Mở báo cáo vật tư sắp hết dưới mức tồn tối thiểu giúp anh')">📉 Mở BC vật tư sắp hết</button>
+        <button type="button" class="btn-mini" onclick="askAiQuick('Mở báo cáo tổng hợp nhập xuất tồn tháng này')">📊 Mở báo cáo NXT</button>
+        <button type="button" class="btn-mini" onclick="askAiQuick('Tính tiền 10 co PVC 90 giúp anh')">🧮 Tính tiền 10 co PVC 90</button>
+        <button type="button" class="btn-mini" onclick="askAiQuick('Mở phiếu xuất kho nhanh giúp anh')">📤 Lập phiếu xuất nhanh</button>
       </div>
       <div id="aiChatBox" style="max-height:300px;overflow-y:auto;padding:8px;background:#fff;border:1px solid #e2e8f0;border-radius:6px;margin-bottom:10px">${historyHtml}</div>
       <div style="display:flex;gap:8px">
-        <input id="aiQuestionInput" style="flex:1" placeholder="Hỏi Quản gia Mimi về kho (VD: Tồn PVC 90 còn bao nhiêu? Tháng này xuất nhiều nhất món gì?)..." onkeydown="if(event.key==='Enter'){event.preventDefault();sendAiQuestionUI();}" />
+        <input id="aiQuestionInput" style="flex:1" placeholder="Hỏi hoặc ra lệnh cho Quản gia Mimi (VD: Tính tiền 10 co 90, Xuất 5 ống PVC 90, Mở báo cáo NXT, Sao lưu an toàn...)..." onkeydown="if(event.key==='Enter'){event.preventDefault();sendAiQuestionUI();}" />
         <button type="button" id="btnSendAiQ" class="btn btn-primary" onclick="sendAiQuestionUI()">Hỏi Quản gia Mimi</button>
       </div>
     `;
@@ -2488,9 +2493,9 @@ async function openAiAssistantModal(tab = null, silent = false) {
       <div class="form-group" style="margin-bottom:12px">
         <label>Mô hình AI (Model)</label>
         <select id="aiModelSelect">
-          <option value="auto" ${(!cfg.model || cfg.model === 'auto' || cfg.model === 'gemini-2.0-flash') ? 'selected' : ''}>✨ Tự động chọn Gemini mới nhất (Khuyên dùng — Không bao giờ lỗi 404)</option>
-          <option value="gemini-3.8-flash" ${cfg.model === 'gemini-3.8-flash' ? 'selected' : ''}>Gemini 3.8 Flash (Mới nhất, siêu nhanh, đọc ảnh & tiếng Việt rất tốt)</option>
-          <option value="gemini-2.5-flash" ${cfg.model === 'gemini-2.5-flash' ? 'selected' : ''}>Gemini 2.5 Flash (Dự phòng)</option>
+          <option value="auto" ${(!cfg.model || cfg.model === 'auto' || /^gemini-2\./i.test(cfg.model)) ? 'selected' : ''}>✨ Tự động chọn Gemini mới nhất (Khuyên dùng — Không bao giờ lỗi 404)</option>
+          <option value="gemini-3.5-flash-lite" ${cfg.model === 'gemini-3.5-flash-lite' ? 'selected' : ''}>Gemini 3.5 Flash-Lite (Ổn định nhất, siêu nhanh, ít quá tải)</option>
+          <option value="gemini-3.8-flash" ${cfg.model === 'gemini-3.8-flash' ? 'selected' : ''}>Gemini 3.8 Flash (Thông minh nhất, đọc ảnh phiếu giấy cực tốt)</option>
         </select>
       </div>
       <div style="display:flex;gap:8px">
@@ -2528,14 +2533,102 @@ async function sendAiQuestionUI() {
   if (inp) inp.value = '';
   try {
     const res = await callApi(window.api.aiAsk({ warehouseId: state.activeWarehouseId || null, question: q }));
-    aiChatHistory.push({ role: 'ai', text: res.answer, model: res.modelUsed });
-    setMimiState('excited', 'Quản gia Mimi tra xong rồi ạ! 🐱✨');
+    aiChatHistory.push({ role: 'ai', text: res.answer, model: res.modelUsed, action: res.action || null });
+    setMimiState('excited', res.action ? `Dạ, Quản gia Mimi mở ngay: ${res.action.label}! ⚡` : 'Quản gia Mimi tra xong rồi ạ! 🐱✨');
+    if (res.action) {
+      const pendingAct = res.action;
+      setTimeout(() => executeMimiAction(pendingAct), 650);
+    }
   } catch {
     aiChatHistory.pop();
   } finally {
     openAiAssistantModal('chat', true);
     const box = document.getElementById('aiChatBox');
     if (box) box.scrollTop = box.scrollHeight;
+  }
+}
+
+
+function executeMimiActionByHistory(idx) {
+  const item = aiChatHistory[idx];
+  if (item && item.action) executeMimiAction(item.action);
+}
+
+function executeMimiAction(action) {
+  if (!action || !action.type) return;
+  clearModalBackStack();
+  switch (action.type) {
+    case 'OPEN_VOUCHER': {
+      const items = (action.items || []).map((it) => ({
+        product_id: it.product_id,
+        to_product_id: it.product_id,
+        unit_id: it.unit_id,
+        conversion_rate: 1,
+        qty_input: it.qty,
+        to_qty_base: it.qty,
+        unit_price: it.unit_price,
+        location_id: '',
+        _touched: true
+      }));
+      const prefill = items.length || action.partner_id || action.note
+        ? {
+            warehouse_id: state.activeWarehouseId || state.master?.warehouses?.[0]?.id,
+            partner_id: action.partner_id || '',
+            note: action.note || 'Lập nhanh bởi Quản gia Mimi',
+            items: items.length ? items : undefined
+          }
+        : null;
+      openVoucherModal(action.voucher_type || 'PX', prefill);
+      showToast(`🐱 Quản gia Mimi đã mở ${action.label || 'màn hình lập phiếu'}!`);
+      break;
+    }
+    case 'OPEN_NXT_REPORT':
+      openNXTReport();
+      showToast('🐱 Quản gia Mimi đã mở Báo cáo Tổng hợp Nhập – Xuất – Tồn!');
+      break;
+    case 'OPEN_LOW_STOCK':
+      openMinMaxReport('UNDER');
+      showToast('🐱 Quản gia Mimi đã mở Báo cáo vật tư dưới tồn tối thiểu!');
+      break;
+    case 'OPEN_OVER_STOCK':
+      openMinMaxReport('OVER');
+      showToast('🐱 Quản gia Mimi đã mở Báo cáo vật tư vượt tồn tối đa!');
+      break;
+    case 'OPEN_VOUCHER_LIST':
+      openVoucherList(action.voucher_type || '');
+      showToast('🐱 Quản gia Mimi đã mở Danh sách chứng từ!');
+      break;
+    case 'OPEN_PRODUCTS':
+      openProductsList();
+      showToast('🐱 Quản gia Mimi đã mở Danh mục hàng hóa!');
+      break;
+    case 'OPEN_PARTNERS':
+      openPartnersList(action.partner_type || 'DEPARTMENT');
+      showToast('🐱 Quản gia Mimi đã mở Danh mục đối tượng!');
+      break;
+    case 'OPEN_CLOUD_SYNC':
+      openCloudSyncHub();
+      showToast('🐱 Quản gia Mimi đã mở Đồng bộ đám mây!');
+      break;
+    case 'OPEN_SAFE_VAULT':
+      openSafeVaultModal();
+      showToast('🐱 Quản gia Mimi đã mở Kho Sao lưu An toàn!');
+      break;
+    case 'OPEN_QUICK_SEARCH':
+      openQuickSearch();
+      break;
+    case 'OPEN_BARCODE':
+      openBarcodePrintModal();
+      break;
+    case 'OPEN_EXCEL_IMPORT':
+      closeModal(true);
+      importProductsExcel();
+      break;
+    case 'OPEN_COMPANY_INFO':
+      openCompanyInfoOnlyModal();
+      break;
+    default:
+      break;
   }
 }
 
