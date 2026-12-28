@@ -200,7 +200,13 @@ function registerIpcHandlers() {
   safeHandle('gh:loadConfig', () => githubSync.loadConfig());
   safeHandle('gh:saveConfig', (cfg) => githubSync.saveConfig(cfg));
   safeHandle('gh:testConnection', (cfg) => githubSync.testConnection(cfg));
-  safeHandle('gh:backupNow', (force) => githubSync.backupToGitHub(db, path.join(dataDir, 'tmp'), force));
+  safeHandle('gh:backupNow', (force) => {
+    const cfg = githubSync.loadConfig();
+    if (cfg.viewerOnly) {
+      throw new Error('Máy này đang bật Chế độ Máy Quản lý (Chỉ xem) nên đã khóa đẩy ngược dữ liệu lên GitHub để tránh ghi đè dữ liệu kho chính!');
+    }
+    return githubSync.backupToGitHub(db, path.join(dataDir, 'tmp'), force);
+  });
   safeHandle('gh:listSnapshots', () => githubSync.listSnapshots());
   safeHandle('gh:restore', async (repoFilePath) => {
     db.close();
@@ -210,6 +216,16 @@ function registerIpcHandlers() {
       db = new WarehouseDB(dbPath);
     }
     return true;
+  });
+  safeHandle('gh:pullLatest', async () => {
+    const cfg = githubSync.loadConfig();
+    if (!cfg.owner || !cfg.repo || !cfg.token) return { pulled: false, message: 'Chưa cấu hình GitHub Sync.' };
+    db.close();
+    try {
+      return await githubSync.pullLatestFromGitHub(dbPath, localBackupDir);
+    } finally {
+      db = new WarehouseDB(dbPath);
+    }
   });
 
   // Danh mục
@@ -284,7 +300,7 @@ let isQuittingFinal = false;
 async function runSilentGitHubAutoSync(reason = 'timer') {
   if (autoSyncRunning || !db || !githubSync) return;
   const cfg = githubSync.loadConfig();
-  if (!cfg.owner || !cfg.repo || !cfg.token || cfg.autoSync === false) return;
+  if (!cfg.owner || !cfg.repo || !cfg.token || cfg.autoSync === false || cfg.viewerOnly) return;
   autoSyncRunning = true;
   try {
     const res = await githubSync.backupToGitHub(db, path.join(dataDir, 'tmp'), false);

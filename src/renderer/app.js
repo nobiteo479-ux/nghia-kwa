@@ -149,6 +149,25 @@ async function handleRegister(e) {
   enterApp(user);
 }
 
+async function applyViewerSyncHeaderUI() {
+  try {
+    const cfg = await callApi(window.api.ghLoadConfig());
+    const btn = document.querySelector('.btn-sync-quick');
+    if (btn) {
+      if (cfg.viewerOnly) {
+        btn.textContent = '👁️ Tải mới nhất từ GitHub';
+        btn.title = 'Chế độ Máy Quản lý (Chỉ xem): bấm để tải bản kho mới nhất từ GitHub (đã khóa đẩy ngược)';
+      } else {
+        btn.textContent = '☁️ GitHub Sync';
+        btn.title = 'Đồng bộ dữ liệu lên GitHub ngay';
+      }
+    }
+    return cfg;
+  } catch {
+    return { viewerOnly: false };
+  }
+}
+
 async function enterApp(user) {
   state.user = user;
   state.activeWarehouseId = user.default_warehouse_id || user.warehouses[0]?.id || null;
@@ -156,7 +175,20 @@ async function enterApp(user) {
   document.getElementById('authScreen').classList.add('hidden');
   document.getElementById('appShell').classList.remove('hidden');
   renderHeaderUserAndWarehouses();
+  const ghCfg = await applyViewerSyncHeaderUI();
   await switchModule('home');
+  if (ghCfg?.viewerOnly && ghCfg.owner && ghCfg.repo && ghCfg.token) {
+    try {
+      showToast('👁️ Chế độ Máy Quản lý: đang tải dữ liệu mới nhất từ GitHub...');
+      const pulled = await callApi(window.api.ghPullLatest());
+      if (pulled?.pulled) {
+        state.masterDirty = true;
+        await refreshGlobalState(true);
+        await switchModule(state.currentModule);
+        showToast(`👁️ Đã cập nhật dữ liệu mới nhất từ GitHub (${pulled.label})!`);
+      }
+    } catch {}
+  }
 }
 
 async function handleLogout() {
@@ -1930,8 +1962,14 @@ async function openGitHubModal() {
     </div>
     <div style="margin-top:10px;background:#f0fdf4;border:1px solid #bbf7d0;padding:8px 10px;border-radius:5px">
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;color:#166534;font-weight:600">
-        <input type="checkbox" id="ghAutoSync" ${cfg.autoSync !== false ? 'checked' : ''} />
-        Tự động sao lưu ngầm lên GitHub (mỗi 20 phút & khi tắt phần mềm, chỉ đẩy khi dữ liệu thay đổi)
+        <input type="checkbox" id="ghAutoSync" ${cfg.autoSync !== false && !cfg.viewerOnly ? 'checked' : ''} onchange="if(this.checked){const v=document.getElementById('ghViewerOnly');if(v)v.checked=false;}" />
+        Tự động sao lưu ngầm lên GitHub (mỗi 20 phút & khi tắt phần mềm — dành cho máy Thủ kho)
+      </label>
+    </div>
+    <div style="margin-top:8px;background:#eff6ff;border:1px solid #bfdbfe;padding:8px 10px;border-radius:5px">
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;color:#1e40af;font-weight:600">
+        <input type="checkbox" id="ghViewerOnly" ${cfg.viewerOnly ? 'checked' : ''} onchange="if(this.checked){const a=document.getElementById('ghAutoSync');if(a)a.checked=false;}" />
+        👁️ Chế độ Máy Quản lý (Chỉ xem): Tự động tải bản mới nhất khi mở phần mềm & khóa đẩy ngược lên GitHub
       </label>
     </div>
   `, `
@@ -1942,23 +1980,44 @@ async function openGitHubModal() {
 }
 
 function readGhForm() {
+  const viewerOnly = !!document.getElementById('ghViewerOnly')?.checked;
   return {
     owner: document.getElementById('ghOwner').value.trim(), repo: document.getElementById('ghRepo').value.trim(),
     branch: document.getElementById('ghBranch').value.trim() || 'main', token: document.getElementById('ghToken').value.trim(),
     encryptionKey: document.getElementById('ghKey').value,
-    autoSync: !!document.getElementById('ghAutoSync')?.checked
+    autoSync: viewerOnly ? false : !!document.getElementById('ghAutoSync')?.checked,
+    viewerOnly
   };
 }
 async function testGitHubCfg() {
   const info = await callApi(window.api.ghTestConnection(readGhForm()));
   await appAlert(`Kết nối thành công!\nRepo: ${info.full_name}\nPrivate: ${info.private ? 'CÓ (An toàn)' : 'KHÔNG (Nên đổi sang Private!)'}`, 'Kiểm tra kết nối GitHub');
 }
-async function saveGitHubCfg() { await callApi(window.api.ghSaveConfig(readGhForm())); closeModal(); showToast('Đã lưu cấu hình GitHub Sync!'); }
+async function saveGitHubCfg() {
+  const cfg = readGhForm();
+  await callApi(window.api.ghSaveConfig(cfg));
+  await applyViewerSyncHeaderUI();
+  closeModal();
+  showToast(cfg.viewerOnly ? 'Đã bật Chế độ Máy Quản lý (Chỉ xem)!' : 'Đã lưu cấu hình GitHub Sync!');
+}
 async function quickGitHubBackup() {
   const cfg = await callApi(window.api.ghLoadConfig());
   if (!cfg.owner || !cfg.repo || !cfg.token) {
     showToast('Chưa cấu hình GitHub Sync. Vui lòng điền thông tin Repo & Token!');
     return openGitHubModal();
+  }
+  if (cfg.viewerOnly) {
+    showToast('👁️ Đang tải dữ liệu kho mới nhất từ GitHub...');
+    const res = await callApi(window.api.ghPullLatest());
+    if (res?.pulled) {
+      state.masterDirty = true;
+      await refreshGlobalState(true);
+      await switchModule(state.currentModule);
+      showToast(`👁️ Đã tải dữ liệu mới nhất (${res.label})!`);
+    } else {
+      showToast(res?.message || 'Chưa có bản sao lưu nào trên GitHub.');
+    }
+    return;
   }
   showToast('Đang nén và đồng bộ dữ liệu lên GitHub...');
   const res = await callApi(window.api.ghBackupNow(false));

@@ -14,7 +14,7 @@ class GitHubSyncService {
 
   loadConfig() {
     if (!fs.existsSync(this.configPath)) {
-      return { owner: '', repo: '', branch: 'main', token: '', encryptionKey: '', autoSync: true };
+      return { owner: '', repo: '', branch: 'main', token: '', encryptionKey: '', autoSync: true, viewerOnly: false };
     }
     const raw = JSON.parse(fs.readFileSync(this.configPath, 'utf8'));
     let token = '';
@@ -33,15 +33,24 @@ class GitHubSyncService {
       branch: raw.branch || 'main',
       token,
       encryptionKey: raw.encryptionKey || '',
-      autoSync: raw.autoSync !== false
+      autoSync: raw.viewerOnly ? false : raw.autoSync !== false,
+      viewerOnly: !!raw.viewerOnly
     };
   }
 
-  saveConfig({ owner, repo, branch = 'main', token, encryptionKey = '', autoSync = true }) {
+  saveConfig({ owner, repo, branch = 'main', token, encryptionKey = '', autoSync = true, viewerOnly = false }) {
     fs.mkdirSync(path.dirname(this.configPath), { recursive: true });
     const cleanOwner = (owner || '').replace(/^https?:\/\/github\.com\//i, '').replace(/\/+$/g, '').split('/')[0].trim();
     const cleanRepo = (repo || '').replace(/^https?:\/\/github\.com\/[^/]+\//i, '').replace(/\.git$/i, '').replace(/\/+$/g, '').trim();
-    const data = { owner: cleanOwner, repo: cleanRepo, branch: (branch || 'main').trim() || 'main', encryptionKey, autoSync: autoSync !== false };
+    const isViewer = !!viewerOnly;
+    const data = {
+      owner: cleanOwner,
+      repo: cleanRepo,
+      branch: (branch || 'main').trim() || 'main',
+      encryptionKey,
+      autoSync: isViewer ? false : autoSync !== false,
+      viewerOnly: isViewer
+    };
     if (token) {
       if (this.safeStorage && this.safeStorage.isEncryptionAvailable()) {
         data.tokenEncrypted = this.safeStorage.encryptString(token.trim()).toString('base64');
@@ -252,6 +261,15 @@ class GitHubSyncService {
       if (fs.existsSync(targetDbPath + suffix)) fs.unlinkSync(targetDbPath + suffix);
     }
     return true;
+  }
+  async pullLatestFromGitHub(dbPath, localBackupDir) {
+    const snapshots = await this.listSnapshots();
+    if (!snapshots || snapshots.length === 0) {
+      return { pulled: false, message: 'Chưa có bản sao lưu nào trên GitHub.' };
+    }
+    const latest = snapshots[0];
+    await this.restoreFromGitHub(latest.path, dbPath, localBackupDir);
+    return { pulled: true, label: latest.label, path: latest.path };
   }
 }
 

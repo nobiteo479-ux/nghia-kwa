@@ -38,6 +38,7 @@ contextBridge.exposeInMainWorld('api', {
   ghBackupNow: (force) => ipcRenderer.invoke('gh:backupNow', force),
   ghListSnapshots: () => ipcRenderer.invoke('gh:listSnapshots'),
   ghRestore: (repoFilePath) => ipcRenderer.invoke('gh:restore', repoFilePath),
+  ghPullLatest: () => ipcRenderer.invoke('gh:pullLatest'),
 
   // Danh mục
   getMasterData: (whId) => ipcRenderer.invoke('master:getAll', whId),
