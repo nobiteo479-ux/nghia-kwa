@@ -79,8 +79,8 @@ class AiAssistantService {
         const isExperimental = /(preview|exp|thinking)/i.test(name);
         const isLatestAlias = /-latest$/i.test(name);
         let tier = 0;
-        if (isFlash && !isLite) tier = 3000;
-        else if (isFlash && isLite) tier = 2500;
+        if (isFlash && isLite) tier = 3500;
+        else if (isFlash && !isLite) tier = 3000;
         else if (isPro) tier = 2000;
         else tier = 1000;
         return tier + verScore + (isLatestAlias ? 5 : 0) - (isExperimental ? 150 : 0);
@@ -120,7 +120,8 @@ class AiAssistantService {
       const body = {
         contents: [{ role: 'user', parts }],
         generationConfig: {
-          temperature: jsonMode ? 0.1 : 0.35,
+          temperature: jsonMode ? 0.1 : 0.3,
+          maxOutputTokens: jsonMode ? 1500 : 1024,
           ...(jsonMode ? { responseMimeType: 'application/json' } : {})
         }
       };
@@ -129,7 +130,7 @@ class AiAssistantService {
       }
 
       const ac = new AbortController();
-      const timer = setTimeout(() => ac.abort(), 25000);
+      const timer = setTimeout(() => ac.abort(), 15000);
       let res;
       try {
         res = await fetch(url, {
@@ -141,7 +142,7 @@ class AiAssistantService {
       } catch (netErr) {
         clearTimeout(timer);
         if (netErr && netErr.name === 'AbortError') {
-          lastErr = new Error('Kết nối tới Gemini quá chậm (quá 25 giây). Vui lòng thử lại sau ít giây.');
+          lastErr = new Error('Kết nối tới Gemini quá chậm (quá 15 giây). Vui lòng thử lại sau ít giây.');
           continue;
         }
         throw new Error('Không có kết nối Internet để gọi Quản gia Mimi (AI). Các chức năng quản lý kho offline vẫn hoạt động bình thường!');
@@ -203,15 +204,15 @@ class AiAssistantService {
     const today = new Date().toISOString().slice(0, 10);
     const firstDayMonth = `${today.slice(0, 7)}-01`;
     const nxtMonth = warehouseDB.getNXTReport({ from_date: firstDayMonth, to_date: today, warehouse_id: activeWarehouseId || null });
-    const recentVouchers = warehouseDB.getVouchers({ warehouse_id: activeWarehouseId || null, limit: 25 });
+    const recentVouchers = warehouseDB.getVouchers({ warehouse_id: activeWarehouseId || null, limit: 15 });
 
     const lowStock = nxtMonth.filter((r) => Number(r.min_stock) > 0 && Number(r.close_qty) < Number(r.min_stock)).slice(0, 25);
-    const overStock = nxtMonth.filter((r) => Number(r.max_stock) > 0 && Number(r.close_qty) > Number(r.max_stock)).slice(0, 20);
+    const overStock = nxtMonth.filter((r) => Number(r.max_stock) > 0 && Number(r.close_qty) > Number(r.max_stock)).slice(0, 12);
     const activeItems = nxtMonth.filter((r) => Number(r.in_qty) !== 0 || Number(r.out_qty) !== 0 || Number(r.close_qty) !== 0);
     const slowMoving = nxtMonth
       .filter((r) => Number(r.close_qty) > 0 && Number(r.out_qty) === 0)
       .sort((a, b) => Number(b.close_amt || 0) - Number(a.close_amt || 0))
-      .slice(0, 20);
+      .slice(0, 12);
 
     // Tìm thêm vật tư có tên/mã liên quan trực tiếp đến câu hỏi (có từ điển tiếng lóng ngành cấp nước)
     const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
@@ -260,7 +261,7 @@ class AiAssistantService {
       : [];
     const exactAll = tokenGroups.length > 1 ? scoredProducts.filter((x) => x.hits === tokenGroups.length) : [];
     const matchedAll = exactAll.length > 0 ? exactAll : scoredProducts;
-    const matchedProducts = matchedAll.slice(0, 120).map((x) => x.p);
+    const matchedProducts = matchedAll.slice(0, 50).map((x) => x.p);
 
     // Thống kê tổng số mã theo từng nhóm hàng
     const groupMap = {};
@@ -286,7 +287,7 @@ class AiAssistantService {
       danh_sach_doi_tuong: master.partners.map((p) => ({ ma: p.code, loai: p.type, ten: p.name })),
       vat_tu_duoi_toi_thieu: lowStock.map((r) => ({ ma: r.code, ten: r.name, dvt: r.unit_name, ton: r.close_qty, min: r.min_stock, max: r.max_stock })),
       vat_tu_vuot_toi_da: overStock.map((r) => ({ ma: r.code, ten: r.name, dvt: r.unit_name, ton: r.close_qty, max: r.max_stock })),
-      phat_sinh_thang_nay: activeItems.slice(0, 40).map((r) => ({ ma: r.code, ten: r.name, dvt: r.unit_name, ton_dau: r.open_qty, nhap: r.in_qty, xuat: r.out_qty, ton_cuoi: r.close_qty, gia_tri_ton: r.close_amt })),
+      phat_sinh_thang_nay: activeItems.slice(0, 25).map((r) => ({ ma: r.code, ten: r.name, dvt: r.unit_name, ton_dau: r.open_qty, nhap: r.in_qty, xuat: r.out_qty, ton_cuoi: r.close_qty, gia_tri_ton: r.close_amt })),
       vat_tu_ton_khong_xuat_thang_nay: slowMoving.map((r) => ({ ma: r.code, ten: r.name, dvt: r.unit_name, ton: r.close_qty, gia_tri: r.close_amt })),
       chung_tu_gan_day: recentVouchers.map((v) => ({ so_phieu: v.voucher_no, loai: v.voucher_type, ngay: v.voucher_date, doi_tuong: v.partner_name || '', dien_giai: v.note || '', tong_tien: v.total_amount })),
       thong_ke_theo_nhom: Object.values(groupMap),
@@ -356,7 +357,46 @@ class AiAssistantService {
     return out;
   }
 
+  _tryLocalFastCommand(question) {
+    const norm = String(question || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').trim();
+    const hasDigit = /\d/.test(norm);
+    // Chỉ chạy nhanh nội bộ cho các lệnh mở màn hình/báo cáo đơn giản không kèm số lượng vật tư cụ thể
+    if (/(mo|xem).*bao cao.*(nxt|nhap xuat ton)/.test(norm) || /^bao cao (nxt|nhap xuat ton)/.test(norm)) {
+      return { answer: 'Dạ, Quản gia Mimi mở ngay **Báo cáo Tổng hợp Nhập – Xuất – Tồn** cho bạn đây ạ!', action: { type: 'OPEN_NXT_REPORT', label: 'Mở Báo cáo Tổng hợp Nhập – Xuất – Tồn' } };
+    }
+    if (/(mo|xem).*(vat tu sap het|duoi.*toi thieu|ton toi thieu)/.test(norm)) {
+      return { answer: 'Dạ, Quản gia Mimi mở ngay **Báo cáo vật tư dưới mức tồn tối thiểu** ạ!', action: { type: 'OPEN_LOW_STOCK', label: 'Mở Báo cáo Vật tư dưới mức tồn tối thiểu' } };
+    }
+    if (/(mo|xem).*(vuot.*toi da|ton toi da)/.test(norm)) {
+      return { answer: 'Dạ, Quản gia Mimi mở ngay **Báo cáo vật tư vượt tồn tối đa** ạ!', action: { type: 'OPEN_OVER_STOCK', label: 'Mở Báo cáo Vật tư vượt tồn tối đa' } };
+    }
+    if (/(mo|vao).*(dong bo dam may|github sync|sao luu len dam may)/.test(norm)) {
+      return { answer: 'Dạ, Quản gia Mimi mở **Đồng bộ đám mây (GitHub)** ngay ạ!', action: { type: 'OPEN_CLOUD_SYNC', label: 'Mở Đồng bộ đám mây (GitHub)' } };
+    }
+    if (/(mo|vao).*(kho sao luu an toan|sao luu an toan|safe vault)/.test(norm)) {
+      return { answer: 'Dạ, Quản gia Mimi mở **Kho Sao lưu An toàn** ngay ạ!', action: { type: 'OPEN_SAFE_VAULT', label: 'Mở Kho Sao lưu An toàn' } };
+    }
+    if (/(mo|xem).*(danh muc hang hoa|danh muc vat tu)/.test(norm) && !hasDigit) {
+      return { answer: 'Dạ, Quản gia Mimi mở **Danh mục Hàng hóa / Vật tư** ngay ạ!', action: { type: 'OPEN_PRODUCTS', label: 'Mở Danh mục Hàng hóa / Vật tư' } };
+    }
+    if (/(mo|xem).*(in tem|ma vach)/.test(norm)) {
+      return { answer: 'Dạ, Quản gia Mimi mở **In tem mã vạch** ngay ạ!', action: { type: 'OPEN_BARCODE', label: 'Mở In tem mã vạch' } };
+    }
+    if (/(mo|nhap).*(excel|bang gia)/.test(norm) && !hasDigit) {
+      return { answer: 'Dạ, Quản gia Mimi mở **Import Hàng hóa từ Excel** ngay ạ!', action: { type: 'OPEN_EXCEL_IMPORT', label: 'Mở Import Hàng hóa từ Excel' } };
+    }
+    if (!hasDigit && /^(mo|lap|tao).*(phieu xuat|xuat kho)/.test(norm)) {
+      return { answer: 'Dạ, Quản gia Mimi mở ngay màn hình **Lập Phiếu Xuất kho (PX)** ạ!', action: { type: 'OPEN_VOUCHER', voucher_type: 'PX', items: [], label: 'Mở Phiếu Xuất kho' } };
+    }
+    if (!hasDigit && /^(mo|lap|tao).*(phieu nhap|nhap kho)/.test(norm)) {
+      return { answer: 'Dạ, Quản gia Mimi mở ngay màn hình **Lập Phiếu Nhập kho (PN)** ạ!', action: { type: 'OPEN_VOUCHER', voucher_type: 'PN', items: [], label: 'Mở Phiếu Nhập kho' } };
+    }
+    return null;
+  }
+
   async askWarehouseQuestion(warehouseDB, activeWarehouseId, question) {
+    const fast = this._tryLocalFastCommand(question);
+    if (fast) return { answer: fast.answer, modelUsed: 'Quản gia Mimi (Tức thì)', action: fast.action };
     const cfg = this.loadConfig();
     const ctx = this._buildWarehouseContext(warehouseDB, activeWarehouseId, question);
     const systemInstruction = [
