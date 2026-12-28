@@ -14,11 +14,13 @@ let activeSessionUser = null;
 const dataDir = path.join(app.getPath('userData'), 'data');
 const dbPath = path.join(dataDir, 'kho_data.db');
 const localBackupDir = path.join(dataDir, 'backups');
+const safeVaultDir = path.join(dataDir, 'safe_vault');
 const githubConfigPath = path.join(dataDir, 'github_sync.json');
 
 function initServices() {
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(localBackupDir, { recursive: true });
+  fs.mkdirSync(safeVaultDir, { recursive: true });
   db = new WarehouseDB(dbPath);
   githubSync = new GitHubSyncService(githubConfigPath, safeStorage);
 }
@@ -217,6 +219,66 @@ function registerIpcHandlers() {
     }
     return true;
   });
+  // Kho Sao lưu An toàn (Chống xóa / Chống ghi đè)
+  safeHandle('vault:create', async ({ label = '', includeCloud = true } = {}) => {
+    fs.mkdirSync(safeVaultDir, { recursive: true });
+    const d = new Date();
+    const p2 = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}_${p2(d.getHours())}-${p2(d.getMinutes())}-${p2(d.getSeconds())}`;
+    const slug = String(label || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32);
+    const localName = `kho_safe_${stamp}${slug ? '_' + slug : ''}.db`;
+    const localPath = path.join(safeVaultDir, localName);
+    db.createConsistentSnapshot(localPath);
+    db.logAction(currentUsername(), 'SAFE_VAULT_CREATE', 'system', '', `Tạo bản chốt an toàn: ${localName}`);
+
+    let cloudRes = null;
+    let cloudError = null;
+    if (includeCloud) {
+      try {
+        cloudRes = await githubSync.createProtectedArchive(db, path.join(dataDir, 'tmp'), label);
+      } catch (e) {
+        cloudError = e.message || String(e);
+      }
+    }
+    return { localName, localPath, cloud: cloudRes, cloudError };
+  });
+
+  safeHandle('vault:list', async () => {
+    fs.mkdirSync(safeVaultDir, { recursive: true });
+    const local = fs.readdirSync(safeVaultDir)
+      .filter((f) => f.endsWith('.db'))
+      .map((f) => {
+        const st = fs.statSync(path.join(safeVaultDir, f));
+        return { name: f, size: st.size, mtime: st.mtime.toISOString() };
+      })
+      .sort((a, b) => b.name.localeCompare(a.name));
+    let cloud = [];
+    let cloudError = null;
+    try {
+      cloud = await githubSync.listProtectedArchives();
+    } catch (e) {
+      cloudError = e.message || String(e);
+    }
+    return { local, cloud, vaultDir: safeVaultDir, cloudError };
+  });
+
+  safeHandle('vault:restoreLocal', async (fileName) => {
+    const safeName = path.basename(String(fileName || ''));
+    const srcPath = path.join(safeVaultDir, safeName);
+    if (!fs.existsSync(srcPath)) throw new Error('Không tìm thấy file bản chốt an toàn trên máy!');
+    performLocalBackup();
+    db.close();
+    try {
+      fs.copyFileSync(srcPath, dbPath);
+      for (const suffix of ['-wal', '-shm']) {
+        if (fs.existsSync(dbPath + suffix)) fs.unlinkSync(dbPath + suffix);
+      }
+    } finally {
+      db = new WarehouseDB(dbPath);
+    }
+    return true;
+  });
+
   safeHandle('gh:pullLatest', async () => {
     const cfg = githubSync.loadConfig();
     if (!cfg.owner || !cfg.repo || !cfg.token) return { pulled: false, message: 'Chưa cấu hình GitHub Sync.' };

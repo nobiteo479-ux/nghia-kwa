@@ -39,6 +39,9 @@ contextBridge.exposeInMainWorld('api', {
   ghListSnapshots: () => ipcRenderer.invoke('gh:listSnapshots'),
   ghRestore: (repoFilePath) => ipcRenderer.invoke('gh:restore', repoFilePath),
   ghPullLatest: () => ipcRenderer.invoke('gh:pullLatest'),
+  vaultCreate: (opts) => ipcRenderer.invoke('vault:create', opts),
+  vaultList: () => ipcRenderer.invoke('vault:list'),
+  vaultRestoreLocal: (fileName) => ipcRenderer.invoke('vault:restoreLocal', fileName),
 
   // Danh mục
   getMasterData: (whId) => ipcRenderer.invoke('master:getAll', whId),

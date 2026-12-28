@@ -155,11 +155,11 @@ async function applyViewerSyncHeaderUI() {
     const btn = document.querySelector('.btn-sync-quick');
     if (btn) {
       if (cfg.viewerOnly) {
-        btn.textContent = '👁️ Tải mới nhất từ GitHub';
-        btn.title = 'Chế độ Máy Quản lý (Chỉ xem): bấm để tải bản kho mới nhất từ GitHub (đã khóa đẩy ngược)';
+        btn.textContent = '☁️⬇️ Đồng bộ đám mây (Chỉ tải về)';
+        btn.title = 'Chế độ Máy Quản lý (Chỉ xem): chỉ tải dữ liệu mới nhất từ đám mây về (đã khóa đẩy ngược)';
       } else {
-        btn.textContent = '☁️ GitHub Sync';
-        btn.title = 'Đồng bộ dữ liệu lên GitHub ngay';
+        btn.textContent = '☁️⬆️⬇️ Đồng bộ đám mây';
+        btn.title = 'Mở bảng Đồng bộ đám mây (⬆️ Sao lưu lên / ⬇️ Tải về)';
       }
     }
     return cfg;
@@ -300,16 +300,17 @@ function renderSystem(ws) {
           <div class="tile-grid">
             <button class="tile tile-green" onclick="openCompanyModal()">Thông tin Công ty & Mẫu in mặc định</button>
             <button class="tile tile-green" onclick="openCompanyModal()">Khóa sổ Chứng từ</button>
-            <button class="tile tile-teal" onclick="openGitHubModal()">Cấu hình Đồng bộ GitHub</button>
+            <button class="tile tile-teal" onclick="openGitHubModal()">⚙️ Cấu hình Đồng bộ đám mây</button>
           </div>
         </div>
       </div>
       <div class="right-reports">
         <div class="zone-title">Sao lưu & Khôi phục dữ liệu</div>
+        <button class="report-link" style="background:#fef3c7;border-color:#f59e0b;color:#92400e;font-weight:700" onclick="openSafeVaultModal()">🛡️ Kho Sao lưu An toàn (Chống xóa / Chống ghi đè)</button>
         <button class="report-link" onclick="backupLocalNow()">💾 Sao lưu dữ liệu ra file cục bộ (.db)</button>
         <button class="report-link" onclick="restoreLocalNow()">📂 Phục hồi dữ liệu từ file cục bộ</button>
-        <button class="report-link" onclick="quickGitHubBackup()">☁️ Sao lưu lên GitHub Private Repo ngay</button>
-        <button class="report-link" onclick="openGitHubRestoreModal()">🔄 Khôi phục dữ liệu từ GitHub</button>
+        <button class="report-link" onclick="quickGitHubBackup()">☁️⬆️ Sao lưu dữ liệu lên đám mây ngay</button>
+        <button class="report-link" onclick="openGitHubRestoreModal()">☁️⬇️ Tải / Khôi phục dữ liệu từ đám mây</button>
         <button class="report-link" onclick="checkAppUpdateNow()">⬆️ Kiểm tra cập nhật phần mềm (GitHub Releases)</button>
         <button class="report-link" onclick="openAboutModal()">ℹ️ Thông tin phần mềm & Người phát triển</button>
       </div>
@@ -2000,28 +2001,85 @@ async function saveGitHubCfg() {
   closeModal();
   showToast(cfg.viewerOnly ? 'Đã bật Chế độ Máy Quản lý (Chỉ xem)!' : 'Đã lưu cấu hình GitHub Sync!');
 }
+async function openCloudSyncHub() {
+  const cfg = await callApi(window.api.ghLoadConfig());
+  const configured = !!(cfg.owner && cfg.repo && cfg.token);
+  const prodCount = (state.master?.products || []).length;
+  openModal('☁️⬆️⬇️ Đồng bộ đám mây (Sao lưu lên / Tải về)', `
+    <div style="margin-bottom:12px;padding:10px 12px;background:${configured ? '#f0f9ff' : '#fffbeb'};border:1px solid ${configured ? '#bae6fd' : '#fde68a'};border-radius:6px;font-size:13px">
+      ${configured
+        ? `<b>Kho đám mây đang kết nối:</b> <code>${escHtml(cfg.owner)}/${escHtml(cfg.repo)}</code> (${escHtml(cfg.branch || 'main')}) — Chế độ: <b>${cfg.viewerOnly ? '👁️ Máy Quản lý (Chỉ tải về)' : '💻 Máy Thủ kho (Tải lên & Tải về)'}</b>`
+        : '⚠️ <b>Chưa cấu hình Đồng bộ đám mây.</b> Hãy bấm nút <b>⚙️ Cấu hình</b> bên dưới để nhập thông tin kho sao lưu & Token trước.'}
+    </div>
+    <div class="form-grid-2" style="gap:12px">
+      <div style="border:2px solid ${cfg.viewerOnly ? '#cbd5e1' : '#16a34a'};border-radius:8px;padding:14px;background:${cfg.viewerOnly ? '#f8fafc' : '#f0fdf4'};display:flex;flex-direction:column;justify-content:space-between;gap:10px">
+        <div>
+          <div style="font-size:15px;font-weight:700;color:${cfg.viewerOnly ? '#64748b' : '#166534'}">☁️⬆️ Sao lưu dữ liệu LÊN đám mây</div>
+          <div style="font-size:12.5px;color:#475569;margin-top:4px">Đẩy toàn bộ dữ liệu từ <b>máy này</b> (đang có <b>${prodCount}</b> vật tư) lên đám mây để lưu trữ và chia sẻ cho máy khác.</div>
+        </div>
+        <button type="button" class="btn btn-success" style="width:100%;padding:9px;font-weight:700" ${cfg.viewerOnly ? 'disabled title="Máy Quản lý đang khóa đẩy ngược"' : ''} onclick="closeModal(true);quickGitHubBackup()">
+          ${cfg.viewerOnly ? '🔒 Đã khóa (Chế độ Chỉ xem)' : '⬆️ Đẩy dữ liệu LÊN đám mây'}
+        </button>
+      </div>
+      <div style="border:2px solid #0284c7;border-radius:8px;padding:14px;background:#f0f9ff;display:flex;flex-direction:column;justify-content:space-between;gap:10px">
+        <div>
+          <div style="font-size:15px;font-weight:700;color:#0369a1">☁️⬇️ Tải dữ liệu TỪ đám mây về</div>
+          <div style="font-size:12.5px;color:#475569;margin-top:4px">Tải bản dữ liệu <b>mới nhất</b> trên đám mây về máy này để xem tồn kho và báo cáo mới nhất.</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <button type="button" class="btn btn-primary" style="width:100%;padding:9px;font-weight:700" onclick="pullLatestFromCloudUI()">⬇️ Tải bản MỚI NHẤT về máy</button>
+          <button type="button" class="btn btn-secondary" style="width:100%;padding:6px;font-size:12.5px" onclick="pushModalBack(() => openCloudSyncHub());openGitHubRestoreModal()">📋 Chọn bản sao lưu cũ hơn...</button>
+        </div>
+      </div>
+    </div>
+  `, `
+    <button class="btn btn-primary" style="background:#d97706;border-color:#d97706" onclick="pushModalBack(() => openCloudSyncHub());openSafeVaultModal()">🛡️ Kho Sao lưu An toàn</button>
+    <button class="btn btn-secondary" onclick="pushModalBack(() => openCloudSyncHub());openGitHubModal()">⚙️ Cấu hình kết nối</button>
+    <button class="btn btn-secondary" onclick="closeModal()">Đóng</button>
+  `);
+}
+
+async function pullLatestFromCloudUI() {
+  const cfg = await callApi(window.api.ghLoadConfig());
+  if (!cfg.owner || !cfg.repo || !cfg.token) {
+    showToast('Chưa cấu hình Đồng bộ đám mây!');
+    return openGitHubModal();
+  }
+  const ok = await appConfirm('Tải bản dữ liệu mới nhất từ đám mây về máy này? (Dữ liệu cũ trên máy sẽ được tự động sao lưu dự phòng trước khi thay thế)', '☁️⬇️ Xác nhận tải dữ liệu từ đám mây');
+  if (!ok) return;
+  showToast('☁️⬇️ Đang tải dữ liệu mới nhất từ đám mây...');
+  const res = await callApi(window.api.ghPullLatest());
+  if (res?.pulled) {
+    state.masterDirty = true;
+    await refreshGlobalState(true);
+    closeModal(true);
+    await switchModule('home');
+    showToast(`☁️⬇️ Đã tải dữ liệu mới nhất thành công (${res.label})!`);
+  } else {
+    showToast(res?.message || 'Chưa có bản sao lưu nào trên đám mây.');
+  }
+}
+
 async function quickGitHubBackup() {
   const cfg = await callApi(window.api.ghLoadConfig());
   if (!cfg.owner || !cfg.repo || !cfg.token) {
-    showToast('Chưa cấu hình GitHub Sync. Vui lòng điền thông tin Repo & Token!');
+    showToast('Chưa cấu hình Đồng bộ đám mây. Vui lòng điền thông tin Repo & Token!');
     return openGitHubModal();
   }
   if (cfg.viewerOnly) {
-    showToast('👁️ Đang tải dữ liệu kho mới nhất từ GitHub...');
-    const res = await callApi(window.api.ghPullLatest());
-    if (res?.pulled) {
-      state.masterDirty = true;
-      await refreshGlobalState(true);
-      await switchModule(state.currentModule);
-      showToast(`👁️ Đã tải dữ liệu mới nhất (${res.label})!`);
-    } else {
-      showToast(res?.message || 'Chưa có bản sao lưu nào trên GitHub.');
-    }
-    return;
+    return pullLatestFromCloudUI();
   }
-  showToast('Đang nén và đồng bộ dữ liệu lên GitHub...');
+  const prodCount = (state.master?.products || []).length;
+  if (prodCount === 0) {
+    const forceEmpty = await appConfirm(
+      '⚠️ CẢNH BÁO: Máy này hiện đang có 0 vật tư!\n\nNếu bạn đẩy lên đám mây lúc này sẽ ghi đè bản dữ liệu chính. Nếu bạn muốn LẤY dữ liệu về máy, hãy bấm "Hủy" rồi chọn "⬇️ Tải dữ liệu từ đám mây về".\n\nBạn vẫn chắc chắn muốn đẩy bản trống này lên?',
+      'Cảnh báo tránh ghi đè dữ liệu'
+    );
+    if (!forceEmpty) return;
+  }
+  showToast('☁️⬆️ Đang nén và sao lưu dữ liệu lên đám mây...');
   const res = await callApi(window.api.ghBackupNow(false));
-  showToast(res.status === 'UP_TO_DATE' ? res.message : `Đồng bộ GitHub thành công! (${Math.round(res.metadata.size_bytes / 1024)} KB)`);
+  showToast(res.status === 'UP_TO_DATE' ? res.message : `☁️⬆️ Sao lưu lên đám mây thành công! (${Math.round(res.metadata.size_bytes / 1024)} KB)`);
 }
 async function openGitHubRestoreModal() {
   const list = await callApi(window.api.ghListSnapshots());
@@ -2033,7 +2091,72 @@ async function openGitHubRestoreModal() {
 async function restoreFromGitHubUI(repoPath) {
   if (!(await appConfirm(`Khôi phục dữ liệu từ ${repoPath}?`))) return;
   await callApi(window.api.ghRestore(repoPath));
-  state.masterDirty = true; closeModal(); showToast('Khôi phục dữ liệu từ GitHub thành công!'); switchModule('home');
+  state.masterDirty = true; closeModal(true); showToast('Khôi phục dữ liệu từ đám mây thành công!'); switchModule('home');
+}
+
+async function openSafeVaultModal() {
+  const data = await callApi(window.api.vaultList());
+  const localRows = (data.local || []).map((f) => `
+    <tr>
+      <td><b>${escHtml(f.name)}</b></td>
+      <td class="num">${Math.max(1, Math.round(f.size / 1024))} KB</td>
+      <td><button class="btn btn-primary" style="padding:3px 9px;font-size:12px" onclick="restoreSafeVaultLocalUI('${escHtml(f.name).replace(/'/g, "\\'")}')">Khôi phục</button></td>
+    </tr>
+  `).join('') || '<tr><td colspan="3" style="text-align:center;color:#64748b">Chưa có bản chốt an toàn cục bộ nào.</td></tr>';
+
+  const cloudRows = (data.cloud || []).map((f) => `
+    <tr>
+      <td><b>${escHtml(f.name)}</b></td>
+      <td class="num">${Math.max(1, Math.round((f.size || 0) / 1024))} KB</td>
+      <td><button class="btn btn-primary" style="padding:3px 9px;font-size:12px" onclick="restoreFromGitHubUI('${escHtml(f.path).replace(/'/g, "\\'")}')">Khôi phục</button></td>
+    </tr>
+  `).join('') || `<tr><td colspan="3" style="text-align:center;color:#64748b">${data.cloudError ? 'Chưa kết nối đám mây hoặc offline.' : 'Chưa có bản chốt an toàn nào trên đám mây.'}</td></tr>`;
+
+  openModal('🛡️ Kho Sao lưu An toàn (Chống xóa / Chống ghi đè)', `
+    <div style="background:#fffbeb;border:1px solid #fcd34d;color:#92400e;padding:10px 12px;border-radius:6px;font-size:12.5px;margin-bottom:12px">
+      <b>🛡️ Cơ chế bảo vệ kép:</b> Các bản chốt ở đây được lưu riêng biệt (trên máy & thư mục <code>protected_archives</code> trên đám mây), <b>KHÔNG BAO GIỜ bị ghi đè</b> bởi đồng bộ thường ngày và <b>KHÔNG có nút xóa</b>. Ngoài ra, nếu nhân viên xóa mất trên 50% dữ liệu rồi đẩy lên đám mây, hệ thống sẽ <b>tự động cứu bản cũ</b> vào đây và chặn ghi đè!
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;padding:10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px">
+      <input id="vaultLabelInput" style="flex:1;min-width:200px" placeholder="Ghi chú bản chốt (VD: Chot_thang_12_2026)..." />
+      <label style="display:flex;align-items:center;gap:5px;font-size:12.5px;cursor:pointer;white-space:nowrap">
+        <input type="checkbox" id="vaultIncludeCloud" checked /> Lưu thêm lên Đám mây
+      </label>
+      <button type="button" class="btn btn-success" onclick="createSafeVaultNowUI()">🛡️ Chốt bản An toàn ngay</button>
+      <button type="button" class="btn btn-secondary" onclick="backupLocalNow()" title="Lưu thêm 1 bản ra USB hoặc ổ đĩa ngoài">💾 Lưu ra USB / Ổ khác</button>
+    </div>
+    <div style="font-weight:700;font-size:13px;color:#0369a1;margin-bottom:6px">☁️ Bản chốt An toàn trên Đám mây (protected_archives — không bị ghi đè)</div>
+    <table class="data-table" style="margin-bottom:14px">
+      <thead><tr><th>Tên bản chốt an toàn</th><th class="num" style="width:90px">Dung lượng</th><th style="width:105px">Thao tác</th></tr></thead>
+      <tbody>${cloudRows}</tbody>
+    </table>
+    <div style="font-weight:700;font-size:13px;color:#166534;margin-bottom:6px">💻 Bản chốt An toàn trên Máy tính này (<code>${escHtml(data.vaultDir || '')}</code>)</div>
+    <table class="data-table">
+      <thead><tr><th>Tên bản chốt an toàn</th><th class="num" style="width:90px">Dung lượng</th><th style="width:105px">Thao tác</th></tr></thead>
+      <tbody>${localRows}</tbody>
+    </table>
+  `, `<button class="btn btn-secondary" onclick="closeModal()">Đóng</button>`);
+}
+
+async function createSafeVaultNowUI() {
+  const label = document.getElementById('vaultLabelInput')?.value?.trim() || '';
+  const includeCloud = !!document.getElementById('vaultIncludeCloud')?.checked;
+  showToast('🛡️ Đang tạo bản chốt Sao lưu An toàn...');
+  const res = await callApi(window.api.vaultCreate({ label, includeCloud }));
+  let msg = `🛡️ Đã chốt bản An toàn trên máy (${res.localName})`;
+  if (res.cloud) msg += ` và trên Đám mây (${res.cloud.path})!`;
+  else if (res.cloudError) msg += ` (Đám mây chưa đẩy được: ${res.cloudError})`;
+  showToast(msg);
+  openSafeVaultModal();
+}
+
+async function restoreSafeVaultLocalUI(fileName) {
+  const ok = await appConfirm(`Khôi phục toàn bộ dữ liệu từ bản chốt an toàn "${fileName}"? (Dữ liệu hiện tại vẫn được sao lưu dự phòng trước khi thay thế)`, '🛡️ Xác nhận khôi phục từ Kho An toàn');
+  if (!ok) return;
+  await callApi(window.api.vaultRestoreLocal(fileName));
+  state.masterDirty = true;
+  closeModal(true);
+  await switchModule('home');
+  showToast(`🛡️ Đã khôi phục thành công từ ${fileName}!`);
 }
 
 // ===== PHÍM TẮT TOÀN CỤC =====

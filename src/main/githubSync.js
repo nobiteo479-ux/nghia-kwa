@@ -145,25 +145,77 @@ class GitHubSyncService {
     };
   }
 
-  // Đẩy snapshot nén (.gz) lên 2 tầng: latest/ và snapshots/YYYY-MM/
+  _getLocalDbStats(warehouseDB) {
+    try {
+      const product_count = warehouseDB.db.prepare('SELECT COUNT(*) AS c FROM products WHERE is_active = 1').get().c;
+      const voucher_count = warehouseDB.db.prepare('SELECT COUNT(*) AS c FROM vouchers').get().c;
+      return { product_count, voucher_count };
+    } catch {
+      return { product_count: 0, voucher_count: 0 };
+    }
+  }
+
+  _stampNow() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
+  }
+
+  async _rescueRemoteLatestToVault(cfg, remoteMeta) {
+    if (!remoteMeta?.file) return null;
+    try {
+      const fileObj = await this._getFileMeta(cfg, remoteMeta.file);
+      if (!fileObj) return null;
+      let buf;
+      if (fileObj.content && fileObj.encoding === 'base64') {
+        buf = Buffer.from(fileObj.content.replace(/\s+/g, ''), 'base64');
+      } else if (fileObj.download_url) {
+        const res = await fetch(fileObj.download_url, { headers: this._headers(cfg.token) });
+        if (!res.ok) return null;
+        buf = Buffer.from(await res.arrayBuffer());
+      } else {
+        return null;
+      }
+      const ext = remoteMeta.file.endsWith('.enc') ? 'db.gz.enc' : 'db.gz';
+      const rescuePath = `protected_archives/auto_rescue_${this._stampNow()}.${ext}`;
+      await this._putFile(cfg, rescuePath, buf, `Auto rescue before mass-drop (${remoteMeta.product_count || '?'} products)`);
+      return rescuePath;
+    } catch {
+      return null;
+    }
+  }
+
+  // Đẩy snapshot nén (.gz) lên 2 tầng: latest/ và snapshots/YYYY-MM/ (kèm lá chắn chống xóa sạch dữ liệu)
   async backupToGitHub(warehouseDB, tempDir, force = false) {
     const cfg = this.loadConfig();
     if (!cfg.owner || !cfg.repo || !cfg.token) {
-      throw new Error('Chưa cấu hình GitHub Sync trong phân hệ Hệ Thống.');
+      throw new Error('Chưa cấu hình Đồng bộ đám mây trong phân hệ Hệ Thống.');
     }
 
+    const stats = this._getLocalDbStats(warehouseDB);
     const snapPath = path.join(tempDir, 'snapshot_sync.db');
     warehouseDB.createConsistentSnapshot(snapPath);
     const rawDb = fs.readFileSync(snapPath);
     const sha256 = crypto.createHash('sha256').update(rawDb).digest('hex');
 
-    // Kiểm tra xung đột qua metadata.json
+    // Kiểm tra xung đột & lá chắn chống xóa sạch dữ liệu qua metadata.json
     const remoteMetaFile = await this._getFileMeta(cfg, 'latest/metadata.json');
-    if (remoteMetaFile && !force) {
+    if (remoteMetaFile) {
       const remoteMeta = JSON.parse(Buffer.from((remoteMetaFile.content || '').replace(/\s+/g, ''), 'base64').toString('utf8'));
-      if (remoteMeta.sha256 === sha256) {
+      if (!force && remoteMeta.sha256 === sha256) {
         fs.unlinkSync(snapPath);
-        return { status: 'UP_TO_DATE', message: 'Dữ liệu không thay đổi so với bản mới nhất trên GitHub.' };
+        return { status: 'UP_TO_DATE', message: 'Dữ liệu không thay đổi so với bản mới nhất trên đám mây.' };
+      }
+      const prodDrop = Number(remoteMeta.product_count || 0) >= 10 && stats.product_count < Number(remoteMeta.product_count) * 0.5;
+      const voucherDrop = Number(remoteMeta.voucher_count || 0) >= 5 && stats.voucher_count < Number(remoteMeta.voucher_count) * 0.5;
+      if (prodDrop || voucherDrop) {
+        await this._rescueRemoteLatestToVault(cfg, remoteMeta);
+        if (!force) {
+          fs.unlinkSync(snapPath);
+          throw new Error(
+            `⚠️ LÁ CHẮN CHỐNG MẤT DỮ LIỆU: Dữ liệu máy này giảm đột ngột (Vật tư: ${remoteMeta.product_count} → ${stats.product_count}, Chứng từ: ${remoteMeta.voucher_count} → ${stats.voucher_count}).\n\nHệ thống đã TỰ ĐỘNG chốt cứu bản dữ liệu cũ vào Kho Sao lưu An toàn (protected_archives) và chặn ghi đè!`
+          );
+        }
       }
     }
 
@@ -189,12 +241,43 @@ class GitHubSyncService {
       sha256,
       encrypted: Boolean(cfg.encryptionKey),
       file: latestPath,
-      size_bytes: payload.length
+      size_bytes: payload.length,
+      product_count: stats.product_count,
+      voucher_count: stats.voucher_count
     };
     await this._putFile(cfg, 'latest/metadata.json', Buffer.from(JSON.stringify(metadata, null, 2)), `Update metadata ${dateStr}`);
 
     fs.unlinkSync(snapPath);
     return { status: 'SUCCESS', metadata, dailyPath };
+  }
+
+  async createProtectedArchive(warehouseDB, tempDir, label = '') {
+    const cfg = this.loadConfig();
+    if (!cfg.owner || !cfg.repo || !cfg.token) return null;
+    const snapPath = path.join(tempDir, 'snapshot_safe_vault.db');
+    warehouseDB.createConsistentSnapshot(snapPath);
+    const rawDb = fs.readFileSync(snapPath);
+    const compressed = zlib.gzipSync(rawDb, { level: 9 });
+    const payload = this._encryptBuffer(compressed, cfg.encryptionKey);
+    fs.unlinkSync(snapPath);
+
+    const ext = cfg.encryptionKey ? 'db.gz.enc' : 'db.gz';
+    const slug = String(label || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32);
+    const fname = `kho_safe_${this._stampNow()}${slug ? '_' + slug : ''}.${ext}`;
+    const repoPath = `protected_archives/${fname}`;
+    await this._putFile(cfg, repoPath, payload, `Protected Safe Vault Archive: ${label || fname}`);
+    return { path: repoPath, name: fname, size_bytes: payload.length };
+  }
+
+  async listProtectedArchives() {
+    const cfg = this.loadConfig();
+    if (!cfg.owner || !cfg.repo || !cfg.token) return [];
+    const files = await this._getFileMeta(cfg, 'protected_archives');
+    if (!Array.isArray(files)) return [];
+    return files
+      .filter((f) => f.type === 'file')
+      .sort((a, b) => String(b.name).localeCompare(String(a.name)))
+      .map((f) => ({ name: f.name, path: f.path, size: f.size || 0 }));
   }
 
   async listSnapshots() {
