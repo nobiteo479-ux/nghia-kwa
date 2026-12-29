@@ -125,11 +125,22 @@
           <button id="btnQuickCK" onclick="openVoucherModal('CK')">🔄 Chuyển kho (F4)</button>
           <button id="btnQuickCM" onclick="openVoucherModal('CM')">🔀 Chuyển mã</button>
           <button onclick="openNXTReport()">📊 Tổng hợp NXT (F5)</button>
-          <button onclick="openQuickSearch()">🔍 Tìm nhanh vật tư (Ctrl+K)</button>
-          <button style="background:#ede9fe;border-color:#8b5cf6;color:#5b21b6;font-weight:700;display:inline-flex;align-items:center;gap:5px" onclick="openAiAssistantModal()"><img src="assets/mimi/mimi_idle.png" alt="Mimi" style="width:18px;height:18px;object-fit:contain;border-radius:50%"/> Quản gia Mimi (AI)</button>
-          <button onclick="openBarcodePrintModal()">🏷️ In tem mã vạch</button>
-          <button onclick="openUserGuideModal()">📖 Hướng dẫn</button>
-          <button onclick="openAboutModal()">ℹ️ Thông tin</button>
+          <button onclick="openQuickSearch()">🔍 Tìm nhanh (Ctrl+K)</button>
+          <button style="background:#ede9fe;border-color:#8b5cf6;color:#5b21b6;font-weight:700;display:inline-flex;align-items:center;gap:5px" onclick="openAiAssistantModal()"><img src="assets/mimi/mimi_idle.png" alt="Mimi" style="width:18px;height:18px;object-fit:contain;border-radius:50%"/> Quản gia Mimi</button>
+          <div class="hdr-gear-wrap" style="margin-left:auto">
+            <button type="button" class="btn-gear" onclick="toggleHeaderGearMenu(event)" title="Cài đặt & Tiện ích">⚙️ Cài đặt ▾</button>
+            <div id="hdrGearMenu" class="gear-dropdown hidden">
+              <button type="button" class="gear-item" onclick="closeAllGearMenus();openBarcodePrintModal()">🏷️ In tem nhãn mã vạch</button>
+              <button type="button" class="gear-item" onclick="closeAllGearMenus();openCloudSyncHub()">☁️⬆️⬇️ Đồng bộ đám mây</button>
+              <button type="button" class="gear-item" onclick="closeAllGearMenus();openGitHubModal()">⚙️ Cấu hình kết nối đám mây</button>
+              <button type="button" class="gear-item" onclick="closeAllGearMenus();openSafeVaultModal()">🛡️ Kho Sao lưu An toàn</button>
+              <div class="gear-sep"></div>
+              <button type="button" class="gear-item" onclick="closeAllGearMenus();openCompanyModal()">🏢 Thông tin Công ty & Mẫu in</button>
+              <button type="button" class="gear-item" onclick="closeAllGearMenus();openUserGuideModal()">📖 Hướng dẫn sử dụng</button>
+              <button type="button" class="gear-item" onclick="closeAllGearMenus();checkAppUpdateNow()">⬆️ Kiểm tra cập nhật</button>
+              <button type="button" class="gear-item" onclick="closeAllGearMenus();openAboutModal()">ℹ️ Thông tin phần mềm</button>
+            </div>
+          </div>
         </div>
       </header>
 

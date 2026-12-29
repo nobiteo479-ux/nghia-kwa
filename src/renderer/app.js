@@ -591,200 +591,162 @@ async function openStockCardFor(prodId) {
   if (sel) { sel.value = prodId; loadStockCardData(); }
 }
 
-// ===== MODAL LẬP CHỨNG TỪ (HỖ TRỢ QUÉT BARCODE + NHÂN BẢN PHIẾU) =====
+// ===== MODAL LẬP CHỨNG TỪ (GỌN GÀNG, Ô HÀNG HÓA TÌM NHANH AUTOCOMPLETE, TAB/ENTER MƯỢT, BÁNH RĂNG CÀI ĐẶT) =====
 let draftItems = [];
 let editingVoucherId = null;
+let currentVoucherType = 'PX';
+let vRowSuggestHits = {};
+let vRowSuggestActive = {};
+
+function getVoucherShowLoc() {
+  try { return localStorage.getItem('kwa_voucher_show_loc') === '1'; } catch { return false; }
+}
+function toggleVoucherShowLoc(type) {
+  const next = !getVoucherShowLoc();
+  try { localStorage.setItem('kwa_voucher_show_loc', next ? '1' : '0'); } catch {}
+  const th = document.getElementById('vThLocation');
+  if (th) th.classList.toggle('hidden', !next);
+  const cb = document.getElementById('vGearShowLocCb');
+  if (cb) cb.checked = next;
+  renderVoucherLines(type);
+}
+
+function closeAllGearMenus() {
+  document.querySelectorAll('.gear-dropdown').forEach((el) => el.classList.add('hidden'));
+}
+function toggleHeaderGearMenu(e) {
+  e.stopPropagation();
+  const menu = document.getElementById('hdrGearMenu');
+  if (!menu) return;
+  const wasHidden = menu.classList.contains('hidden');
+  closeAllGearMenus();
+  if (wasHidden) menu.classList.remove('hidden');
+}
+function toggleVoucherGearMenu(e) {
+  e.stopPropagation();
+  const menu = document.getElementById('vGearMenu');
+  if (!menu) return;
+  const wasHidden = menu.classList.contains('hidden');
+  closeAllGearMenus();
+  if (wasHidden) menu.classList.remove('hidden');
+}
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.gear-dropdown') && !e.target.closest('.btn-gear')) {
+    closeAllGearMenus();
+  }
+  if (!e.target.closest('.v-prod-combo')) {
+    document.querySelectorAll('.v-prod-suggest').forEach((el) => { el.style.display = 'none'; });
+  }
+});
 
 function openVoucherModal(type, prefill = null) {
   if (guardAdminReadOnly()) return;
+  currentVoucherType = type;
   editingVoucherId = prefill?.editId || null;
+  vRowSuggestHits = {};
+  vRowSuggestActive = {};
   const titles = {
     DK: 'Nhập Tồn kho đầu kỳ', PN: 'Lập Phiếu nhập kho', PX: 'Lập Phiếu xuất kho',
     CK: 'Lập Phiếu chuyển kho', CM: 'Lập Phiếu chuyển kho chuyển mã',
-    KK: 'Phiếu Kiểm kê điều chỉnh (+ Thừa / - Thiếu)', MH: 'Lập Hóa đơn mua hàng'
+    KK: 'Phiếu Kiểm kê điều chỉnh', MH: 'Lập Hóa đơn mua hàng'
   };
   const modalTitle = editingVoucherId
     ? `✏️ Sửa ${titles[type] || 'Chứng từ'} — ${prefill.voucher_no || ''}`
     : (titles[type] || 'Lập chứng từ');
-  draftItems = prefill ? JSON.parse(JSON.stringify(prefill.items)) : [];
+  draftItems = prefill ? JSON.parse(JSON.stringify(prefill.items)).map((it) => {
+    const p = (state.master.products || []).find((x) => Number(x.id) === Number(it.product_id));
+    return {
+      ...it,
+      search_text: p ? `${p.code} - ${p.name}` : (it.search_text || '')
+    };
+  }) : [];
+
   const defaultWh = prefill?.warehouse_id || state.activeWarehouseId || state.master.warehouses[0]?.id;
   const defaultDestWh = prefill?.to_warehouse_id || (state.master.warehouses.length > 1 ? state.master.warehouses[1].id : state.master.warehouses[0]?.id);
   const whOpts = state.master.warehouses.map((w) => `<option value="${w.id}" ${w.id == defaultWh ? 'selected' : ''}>${escHtml(w.code)} - ${escHtml(w.name)}</option>`).join('');
   const partnerOpts = `<option value="">-- Không chọn --</option>` + state.master.partners.map((p) => `<option value="${p.id}" ${p.id == prefill?.partner_id ? 'selected' : ''}>[${p.type}] ${escHtml(p.code)} - ${escHtml(p.name)}</option>`).join('');
   const showDestWh = type === 'CK' || type === 'CM';
+  const showLoc = getVoucherShowLoc();
+  const supportsTemplates = ['PX', 'PN', 'MH'].includes(type);
 
   openModal(modalTitle, `
-    <div class="form-grid-3">
-      <div class="form-group"><label>Ngày chứng từ</label><input type="date" id="vDate" value="${prefill?.voucher_date || todayISO()}" /></div>
-      <div class="form-group"><label>Kho nguồn / Kho chính</label><select id="vWh">${whOpts}</select></div>
+    <div class="v-header-compact">
+      <div class="form-group">
+        <label>Ngày chứng từ</label>
+        <input type="date" id="vDate" value="${prefill?.voucher_date || todayISO()}" onkeydown="if(event.key==='Enter'){event.preventDefault();}" />
+      </div>
+      <div class="form-group">
+        <label>${showDestWh ? 'Kho nguồn' : 'Kho'}</label>
+        <select id="vWh">${whOpts}</select>
+      </div>
       ${showDestWh
         ? `<div class="form-group"><label>Kho đích</label><select id="vToWh">${state.master.warehouses.map((w) => `<option value="${w.id}" ${w.id == defaultDestWh ? 'selected' : ''}>${escHtml(w.code)} - ${escHtml(w.name)}</option>`).join('')}</select></div>`
-        : `<div class="form-group"><label>Đối tượng (NCC / Đội nhận)</label><select id="vPartner">${partnerOpts}</select></div>`}
+        : `<div class="form-group"><label>Đối tượng (NCC / Đội)</label><select id="vPartner">${partnerOpts}</select></div>`}
+      <div class="form-group">
+        <label>Diễn giải / Ghi chú</label>
+        <input id="vNote" value="${escHtml(prefill?.note || '')}" placeholder="Công trình, lý do..." onkeydown="if(event.key==='Enter'){event.preventDefault();}" />
+      </div>
     </div>
-    <div class="form-group" style="margin-top:8px">
-      <label>Diễn giải / Ghi chú (Công trình, lý do xuất nhập)</label>
-      <input id="vNote" value="${prefill?.note || ''}" placeholder="Nhập diễn giải chứng từ..." />
-    </div>
-    ${['PX', 'PN', 'MH'].includes(type) ? `
-    <div style="margin-top:8px;padding:8px 10px;background:#f5f3ff;border:1px solid #ddd6fe;border-radius:8px">
-      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
-        <span style="font-size:12.5px;font-weight:700;color:#5b21b6">📦 Hộp Mẫu Vật Tư (Dùng lại bộ vật tư lắp đặt / nhập xuất thường xuyên)</span>
-        <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button type="button" class="btn btn-primary" style="background:#7c3aed;border:none;padding:4px 10px;font-size:12px" onclick="toggleInlineTemplatePicker('${type}')">📦 Chọn từ Hộp Mẫu</button>
-          <button type="button" class="btn btn-secondary" style="padding:4px 10px;font-size:12px" onclick="promptSaveCurrentAsTemplate('${type}')">💾 Lưu danh sách này làm Mẫu</button>
+
+    <div class="v-mini-bar">
+      <span class="v-mini-bar-title">Danh sách vật tư</span>
+      <div class="v-mini-actions">
+        ${supportsTemplates ? `<button type="button" class="btn-compact btn-compact-purple" onclick="toggleInlineTemplatePicker('${type}')">📦 Hộp mẫu</button>` : ''}
+        <button type="button" class="btn-compact btn-compact-green" onclick="openMultiPickModal('${type}')">☑️ Chọn nhiều</button>
+        <button type="button" class="btn-gear" onclick="toggleVoucherGearMenu(event)" title="Tùy chọn phiếu">⚙️</button>
+        <div id="vGearMenu" class="gear-dropdown hidden">
+          ${supportsTemplates ? `
+            <button type="button" class="gear-item" onclick="closeAllGearMenus();promptSaveCurrentAsTemplate('${type}')">💾 Lưu danh sách này làm Mẫu</button>
+            <div class="gear-check-wrap">
+              <label>
+                <input type="checkbox" id="vAlsoSaveTplCb" onchange="document.getElementById('vAlsoSaveTplName').classList.toggle('hidden', !this.checked); if(this.checked) document.getElementById('vAlsoSaveTplName').focus();" />
+                Tự lưu thành Mẫu mới khi lưu phiếu
+              </label>
+              <input id="vAlsoSaveTplName" class="hidden" style="padding:4px 7px;font-size:12px;border:1px solid #cbd5e1;border-radius:4px" placeholder="Tên mẫu mới..." onkeydown="if(event.key==='Enter'){event.preventDefault();}" />
+            </div>
+            <div class="gear-sep"></div>
+          ` : ''}
+          <div class="gear-check-wrap">
+            <label>
+              <input type="checkbox" id="vGearShowLocCb" ${showLoc ? 'checked' : ''} onchange="toggleVoucherShowLoc('${type}')" />
+              Hiện cột Vị trí / Kệ kho
+            </label>
+          </div>
+          <div class="gear-sep"></div>
+          <button type="button" class="gear-item" onclick="closeAllGearMenus();addVoucherLine('${type}', true)">➕ Thêm 1 dòng trống</button>
         </div>
       </div>
-      <div id="vInlineTplBox" class="hidden" style="margin-top:8px;padding-top:8px;border-top:1px dashed #c4b5fd"></div>
-    </div>` : ''}
-    <div class="barcode-bar" style="position:relative;flex-wrap:wrap">
-      <span>🔍 Tìm & thêm nhanh vật tư:</span>
-      <div style="flex:1;min-width:240px;position:relative">
-        <input id="vQuickScan" style="width:100%" autocomplete="off" placeholder="Gõ tên hoặc mã vật tư (VD: pvc90, pe 160, đồng hồ) để gợi ý & thêm..." oninput="renderVoucherQuickSuggest('${type}')" onkeydown="handleQuickScanKey(event, '${type}')" />
-        <div id="vQuickSuggest" style="display:none;position:absolute;left:0;right:0;top:100%;margin-top:3px;background:#fff;border:1px solid #0284c7;border-radius:6px;box-shadow:0 8px 20px rgba(0,0,0,0.16);z-index:50;max-height:260px;overflow-y:auto"></div>
-      </div>
-      <button type="button" class="btn btn-success" onclick="openMultiPickModal('${type}')">☑️ Chọn nhiều / Tất cả</button>
-      <button type="button" class="btn btn-primary" onclick="addVoucherLine('${type}')">+ Thêm dòng</button>
     </div>
-    <table class="data-table">
+
+    ${supportsTemplates ? `<div id="vInlineTplBox" class="hidden" style="margin-bottom:8px;padding:8px 10px;background:#f5f3ff;border:1px solid #ddd6fe;border-radius:6px"></div>` : ''}
+
+    <table class="data-table v-table-compact">
       <thead>
         <tr>
-          <th>Hàng hóa</th>
-          ${type === 'CM' ? '<th>Sang Mã hàng mới</th><th>SL mới (ĐVT gốc)</th>' : ''}
-          <th>ĐVT</th>
-          ${type === 'KK' ? '<th class="num">Tồn sổ sách</th><th class="num">SL thực tế</th><th class="num">Chênh lệch (+/-)</th>' : '<th class="num">Số lượng</th>'}
-          <th class="num">Đơn giá</th>
-          <th class="num">Thành tiền</th>
-          <th>Vị trí</th>
-          <th></th>
+          <th style="min-width:270px">Hàng hóa</th>
+          ${type === 'CM' ? '<th>Sang Mã mới</th><th style="width:82px">SL mới</th>' : ''}
+          <th style="width:110px">ĐVT</th>
+          ${type === 'KK' ? '<th class="num" style="width:85px">Sổ sách</th><th class="num" style="width:92px">Thực tế</th><th class="num" style="width:85px">Chênh lệch</th>' : '<th class="num" style="width:88px">Số lượng</th>'}
+          <th class="num" style="width:112px">Đơn giá</th>
+          <th class="num" style="width:115px">Thành tiền</th>
+          <th id="vThLocation" class="${showLoc ? '' : 'hidden'}" style="width:92px">Vị trí</th>
+          <th style="width:34px"></th>
         </tr>
       </thead>
       <tbody id="vLinesBody"></tbody>
     </table>
-    <div id="vSummaryBar" style="margin-top:8px;padding:8px 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px"></div>
-    <div style="margin-top:6px;font-size:12px;color:#0369a1;background:#f0f9ff;border:1px dashed #7dd3fc;border-radius:5px;padding:5px 10px">
-      ⌨️ <b>Mẹo nhập nhanh:</b> Bấm <b>Enter</b> ngay trên dòng vật tư để tự động thêm dòng mới — Bấm chuột vào nút <b>💾 Lưu chứng từ</b> khi đã nhập xong.
-    </div>
-    ${['PX', 'PN', 'MH'].includes(type) ? `
-    <div style="margin-top:8px;padding:8px 10px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px">
-      <label style="display:flex;align-items:center;gap:6px;font-weight:600;color:#166534;cursor:pointer">
-        <input type="checkbox" id="vAlsoSaveTplCb" onchange="document.getElementById('vAlsoSaveTplName').classList.toggle('hidden', !this.checked); if(this.checked) document.getElementById('vAlsoSaveTplName').focus();" style="width:15px;height:15px" />
-        💾 Đồng thời lưu thành Mẫu mới vào Hộp Mẫu sau khi lưu phiếu
-      </label>
-      <input id="vAlsoSaveTplName" class="hidden" style="flex:1;min-width:210px;padding:4px 8px;font-size:12.5px" placeholder="Đặt tên mẫu (VD: Bộ lắp đặt đồng hồ D27)..." onkeydown="if(event.key==='Enter'){event.preventDefault();}" />
-    </div>` : ''}
+    <div id="vSummaryBar" style="margin-top:8px;padding:7px 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px"></div>
   `, `
     <button type="button" class="btn btn-secondary" onclick="closeModal()">Hủy (Esc)</button>
     <button type="button" class="btn btn-primary" onclick="submitVoucher('${type}', true)">💾 Lưu & In ngay</button>
     <button type="button" class="btn btn-success" onclick="submitVoucher('${type}', false)">💾 Lưu chứng từ</button>
   `);
-  if (draftItems.length === 0) addVoucherLine(type);
-  else renderVoucherLines(type);
-  setTimeout(() => document.getElementById('vQuickScan')?.focus(), 60);
-}
 
-function renderVoucherQuickSuggest(type) {
-  const inp = document.getElementById('vQuickScan');
-  const box = document.getElementById('vQuickSuggest');
-  if (!inp || !box) return;
-  const q = inp.value.trim();
-  if (!q) {
-    box.style.display = 'none';
-    box.innerHTML = '';
-    return;
+  if (draftItems.length === 0) addVoucherLine(type, true);
+  else {
+    renderVoucherLines(type);
+    setTimeout(() => document.getElementById('vLineProd_0')?.focus(), 40);
   }
-  const hits = searchProductsSmart(state.master.products || [], q).slice(0, 12);
-  if (!hits.length) {
-    box.style.display = 'block';
-    box.innerHTML = `<div style="padding:10px 12px;color:#b45309;font-size:12.5px">Không tìm thấy vật tư phù hợp với "${escHtml(q)}".</div>`;
-    return;
-  }
-  box.style.display = 'block';
-  box.innerHTML = hits.map((p, idx) => `
-    <div style="padding:7px 11px;border-bottom:1px solid #f1f5f9;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;${idx === 0 ? 'background:#f0f9ff;' : ''}"
-         onmouseover="this.style.background='#e0f2fe'" onmouseout="this.style.background='${idx === 0 ? '#f0f9ff' : '#fff'}'"
-         onclick="pickVoucherQuickProduct(${p.id}, '${type}')">
-      <div>
-        <b style="color:#0369a1">${escHtml(p.code)}</b> — <span>${escHtml(p.name)}</span>
-        <span style="font-size:11.5px;color:#64748b;margin-left:6px">(${escHtml(p.base_unit_name || '')})</span>
-      </div>
-      <div style="white-space:nowrap;font-size:12px;color:#334155">
-        Giá: <b>${fmtNum(p.default_import_price)}</b> | Tồn: <b style="${Number(p.current_stock) < 0 ? 'color:#dc2626' : 'color:#0f766e'}">${fmtNum(p.current_stock)}</b>
-      </div>
-    </div>
-  `).join('');
-}
-
-function pickVoucherQuickProduct(prodId, type) {
-  const prod = (state.master.products || []).find((p) => p.id === prodId);
-  if (!prod) return;
-  // Nếu bảng chỉ đang có 1 dòng mặc định đầu tiên chưa sửa gì và khác mã vừa chọn -> thay luôn dòng đó cho gọn
-  const p0 = state.master.products?.[0];
-  if (
-    !editingVoucherId &&
-    draftItems.length === 1 &&
-    p0 &&
-    draftItems[0].product_id === p0.id &&
-    prod.id !== p0.id &&
-    Number(draftItems[0].qty_input) === 1 &&
-    !draftItems[0]._touched
-  ) {
-    draftItems = [];
-  }
-  const existing = draftItems.find((it) => it.product_id === prod.id);
-  if (existing) {
-    if (type !== 'KK') existing.qty_input = Number(existing.qty_input) + 1;
-    existing._touched = true;
-    showToast(type === 'KK' ? `${prod.name} đã có trên phiếu!` : `+1 ${prod.name}`);
-  } else {
-    const bookStock = Number(prod.current_stock || 0);
-    draftItems.push({
-      product_id: prod.id,
-      to_product_id: prod.id,
-      unit_id: prod.base_unit_id,
-      conversion_rate: 1,
-      qty_input: type === 'KK' ? 0 : 1,
-      actual_qty: type === 'KK' ? bookStock : undefined,
-      to_qty_base: 1,
-      unit_price: prod.default_import_price || 0,
-      location_id: '',
-      _touched: true
-    });
-    showToast(`Đã thêm: ${prod.name}`);
-  }
-  const inp = document.getElementById('vQuickScan');
-  const box = document.getElementById('vQuickSuggest');
-  if (inp) { inp.value = ''; inp.focus(); }
-  if (box) { box.style.display = 'none'; box.innerHTML = ''; }
-  renderVoucherLines(type);
-}
-
-function handleQuickScanKey(e, type) {
-  if (e.key === 'Escape') {
-    const box = document.getElementById('vQuickSuggest');
-    if (box && box.style.display !== 'none') {
-      e.stopPropagation();
-      box.style.display = 'none';
-    }
-    return;
-  }
-  if (e.key !== 'Enter') return;
-  e.preventDefault();
-  e.stopPropagation();
-  const raw = e.target.value.trim();
-  if (!raw) {
-    addVoucherLine(type, true);
-    return;
-  }
-  const low = raw.toLowerCase();
-  // Ưu tiên khớp đúng mã/barcode trước, nếu không thì chọn gợi ý đầu tiên từ tìm kiếm thông minh
-  const exact = state.master.products.find((p) => p.code.toLowerCase() === low || (p.barcode || '').toLowerCase() === low);
-  const prod = exact || searchProductsSmart(state.master.products || [], raw)[0];
-  if (!prod) {
-    showToast(`Không tìm thấy vật tư "${raw}"!`);
-    e.target.select();
-    return;
-  }
-  pickVoucherQuickProduct(prod.id, type);
 }
 
 function handleVoucherRowEnter(e, idx, type) {
@@ -795,46 +757,53 @@ function handleVoucherRowEnter(e, idx, type) {
 }
 
 function addVoucherLine(type, focusNewRow = false) {
-  const prods = state.master.products;
-  if (!prods.length) return appAlert('Chưa có Hàng hóa trong Danh mục! Hãy thêm Hàng hóa trước.');
-  const p0 = prods[0];
-  const bookStock = Number(p0.current_stock || 0);
+  if (!state.master?.products?.length) return appAlert('Chưa có Hàng hóa trong Danh mục! Hãy thêm Hàng hóa trước.');
   draftItems.push({
-    product_id: p0.id, to_product_id: p0.id, unit_id: p0.base_unit_id, conversion_rate: 1,
+    product_id: null,
+    to_product_id: null,
+    search_text: '',
+    unit_id: null,
+    conversion_rate: 1,
     qty_input: type === 'KK' ? 0 : 1,
-    actual_qty: type === 'KK' ? bookStock : undefined,
-    to_qty_base: 1, unit_price: p0.default_import_price || 0, location_id: ''
+    actual_qty: type === 'KK' ? 0 : undefined,
+    to_qty_base: 1,
+    unit_price: 0,
+    location_id: ''
   });
   renderVoucherLines(type);
   if (focusNewRow) {
     const newIdx = draftItems.length - 1;
     setTimeout(() => {
-      const sel = document.getElementById(`vLineProd_${newIdx}`);
-      if (sel) {
-        sel.focus();
-        sel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      const inp = document.getElementById(`vLineProd_${newIdx}`);
+      if (inp) {
+        inp.focus();
+        inp.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
-    }, 20);
+    }, 25);
   }
 }
 
 function updateVoucherSummary(type) {
   const bar = document.getElementById('vSummaryBar');
   if (!bar) return;
+  let validRows = 0;
   let totalQty = 0;
   let totalAmt = 0;
   draftItems.forEach((it, idx) => {
     const qty = Number(it.qty_input || 0);
     const rate = Number(it.conversion_rate || 1);
     const price = Number(it.unit_price || 0);
-    const lineAmt = qty * rate * price;
-    totalQty += Math.abs(qty);
-    totalAmt += lineAmt;
+    const lineAmt = it.product_id ? qty * rate * price : 0;
+    if (it.product_id) {
+      validRows++;
+      totalQty += Math.abs(qty);
+      totalAmt += lineAmt;
+    }
     const cell = document.getElementById(`vLineAmt_${idx}`);
     if (cell) cell.textContent = fmtMoney(lineAmt);
   });
   bar.innerHTML = `
-    <div><b>Tổng số dòng:</b> ${draftItems.length} vật tư &nbsp;|&nbsp; <b>Tổng SL:</b> ${fmtNum(totalQty)}</div>
+    <div><b>Tổng số dòng:</b> ${validRows} vật tư &nbsp;|&nbsp; <b>Tổng SL:</b> ${fmtNum(totalQty)}</div>
     <div style="font-size:14px;color:#0369a1"><b>Tổng cộng tiền: ${fmtMoney(totalAmt)} đ</b></div>
   `;
 }
@@ -851,53 +820,128 @@ function onLinePriceInput(idx, val, type) {
   updateVoucherSummary(type);
 }
 
-function renderVoucherLines(type) {
-  const tbody = document.getElementById('vLinesBody');
-  const prodOpts = (sel) => state.master.products.map((p) => `<option value="${p.id}" ${p.id == sel ? 'selected' : ''}>${escHtml(p.code)} - ${escHtml(p.name)}</option>`).join('');
-  const locOpts = (sel) => `<option value="">--</option>` + state.master.locations.map((l) => `<option value="${l.id}" ${l.id == sel ? 'selected' : ''}>${escHtml(l.code)}</option>`).join('');
-  const showStockHint = type === 'PX' || type === 'CK' || type === 'CM';
+function renderVoucherRowSuggest(idx, type) {
+  const box = document.getElementById(`vLineSuggest_${idx}`);
+  const inp = document.getElementById(`vLineProd_${idx}`);
+  if (!box || !inp) return;
+  const q = inp.value.trim();
+  const prods = state.master.products || [];
+  const hits = q ? searchProductsSmart(prods, q).slice(0, 12) : prods.slice(0, 12);
+  vRowSuggestHits[idx] = hits;
+  if (vRowSuggestActive[idx] === undefined || vRowSuggestActive[idx] >= hits.length) {
+    vRowSuggestActive[idx] = 0;
+  }
+  if (!hits.length) {
+    box.style.display = 'block';
+    box.innerHTML = `<div style="padding:8px 10px;color:#b45309;font-size:12px">Không tìm thấy vật tư "${escHtml(q)}".</div>`;
+    return;
+  }
+  const activeI = vRowSuggestActive[idx] || 0;
+  box.style.display = 'block';
+  box.innerHTML = hits.map((p, i) => `
+    <div class="v-prod-suggest-item ${i === activeI ? 'active' : ''}"
+         onmousedown="event.preventDefault();pickVoucherRowProduct(${idx}, ${p.id}, '${type}', true)">
+      <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+        <b style="color:#0369a1">${escHtml(p.code)}</b> — <span>${escHtml(p.name)}</span>
+        <span style="font-size:11px;color:#64748b">(${escHtml(p.base_unit_name || '')})</span>
+      </div>
+      <div style="white-space:nowrap;font-size:11.5px;color:#334155">
+        <b>${fmtNum(p.default_import_price)}</b> | Tồn: <b style="${Number(p.current_stock) <= 0 ? 'color:#dc2626' : 'color:#0f766e'}">${fmtNum(p.current_stock)}</b>
+      </div>
+    </div>
+  `).join('');
+}
 
-  tbody.innerHTML = draftItems.map((it, idx) => {
-    const p = state.master.products.find((x) => x.id == it.product_id) || state.master.products[0];
-    const convs = state.master.conversions.filter((c) => c.product_id == p.id);
-    const unitOpts = [
-      `<option value="${p.base_unit_id}|1" ${it.unit_id == p.base_unit_id ? 'selected' : ''}>${escHtml(p.base_unit_name)} (x1)</option>`,
-      ...convs.map((c) => `<option value="${c.unit_id}|${c.conversion_rate}" ${it.unit_id == c.unit_id ? 'selected' : ''}>${escHtml(c.unit_name)} (x${c.conversion_rate})</option>`)
-    ].join('');
-    const lineAmt = Number(it.qty_input || 0) * Number(it.conversion_rate || 1) * Number(it.unit_price || 0);
-
-    return `<tr>
-      <td>
-        <select id="vLineProd_${idx}" onchange="onLineProdChange(${idx}, this.value, '${type}')" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')">${prodOpts(it.product_id)}</select>
-        ${showStockHint ? `<div style="font-size:11px;margin-top:2px;color:${Number(p.current_stock) <= 0 ? '#dc2626' : '#0f766e'}">Tồn hiện tại: <b>${fmtNum(p.current_stock)} ${escHtml(p.base_unit_name || '')}</b></div>` : ''}
-      </td>
-      ${type === 'CM' ? `
-        <td><select onchange="draftItems[${idx}].to_product_id=Number(this.value)" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')">${prodOpts(it.to_product_id)}</select></td>
-        <td><input type="number" step="any" style="width:75px" value="${it.to_qty_base}" onchange="draftItems[${idx}].to_qty_base=Number(this.value)" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" /></td>
-      ` : ''}
-      <td><select onchange="onLineUnitChange(${idx}, this.value, '${type}')" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')">${unitOpts}</select></td>
-      ${type === 'KK' ? (() => {
-        const bookStock = Number(p.current_stock || 0);
-        const actualVal = it.actual_qty !== undefined ? it.actual_qty : (bookStock + Number(it.qty_input || 0));
-        const diffVal = Number((actualVal - bookStock).toFixed(4));
-        return `
-          <td class="num" style="color:#475569">${fmtNum(bookStock)}</td>
-          <td><input type="number" step="any" style="width:82px" value="${actualVal}" onchange="onKKActualChange(${idx}, this.value, ${bookStock})" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" /></td>
-          <td class="num"><b style="color:${diffVal < 0 ? '#dc2626' : (diffVal > 0 ? '#16a34a' : '#64748b')}">${diffVal > 0 ? '+' : ''}${fmtNum(diffVal)}</b></td>
-        `;
-      })() : `<td><input type="number" step="any" style="width:75px" value="${it.qty_input}" oninput="onLineQtyInput(${idx}, this.value, '${type}')" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" /></td>`}
-      <td><input type="number" step="any" style="width:98px" value="${it.unit_price}" oninput="onLinePriceInput(${idx}, this.value, '${type}')" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" /></td>
-      <td class="num" id="vLineAmt_${idx}" style="font-weight:600;white-space:nowrap">${fmtMoney(lineAmt)}</td>
-      <td><select onchange="draftItems[${idx}].location_id=this.value?Number(this.value):null" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')">${locOpts(it.location_id)}</select></td>
-      <td><button type="button" class="btn btn-danger" style="padding:3px 7px" onclick="draftItems.splice(${idx},1);renderVoucherLines('${type}')">✕</button></td>
-    </tr>`;
-  }).join('');
+function onVoucherProdInput(idx, val, type) {
+  draftItems[idx].search_text = val;
+  draftItems[idx].product_id = null;
+  draftItems[idx].unit_id = null;
+  vRowSuggestActive[idx] = 0;
+  renderVoucherRowSuggest(idx, type);
   updateVoucherSummary(type);
 }
 
-function onLineProdChange(idx, prodId, type) {
-  const p = state.master.products.find((x) => x.id == prodId);
-  draftItems[idx].product_id = Number(prodId);
+function onVoucherProdFocus(idx, type) {
+  document.querySelectorAll('.v-prod-suggest').forEach((el) => {
+    if (el.id !== `vLineSuggest_${idx}`) el.style.display = 'none';
+  });
+  if (!draftItems[idx]?.product_id) {
+    renderVoucherRowSuggest(idx, type);
+  }
+}
+
+function onVoucherProdKeyDown(e, idx, type) {
+  const box = document.getElementById(`vLineSuggest_${idx}`);
+  const isOpen = box && box.style.display !== 'none';
+  const hits = vRowSuggestHits[idx] || [];
+
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    if (!isOpen) {
+      renderVoucherRowSuggest(idx, type);
+      return;
+    }
+    if (hits.length > 0) {
+      vRowSuggestActive[idx] = ((vRowSuggestActive[idx] || 0) + 1) % hits.length;
+      renderVoucherRowSuggest(idx, type);
+    }
+    return;
+  }
+  if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (isOpen && hits.length > 0) {
+      vRowSuggestActive[idx] = ((vRowSuggestActive[idx] || 0) - 1 + hits.length) % hits.length;
+      renderVoucherRowSuggest(idx, type);
+    }
+    return;
+  }
+  if (e.key === 'Escape') {
+    if (isOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      box.style.display = 'none';
+    }
+    return;
+  }
+  if (e.key === 'Tab') {
+    // Nếu đang gõ tên và chưa chọn hẳn -> tự chốt gợi ý đang chọn trước khi Tab sang ĐVT / SL / Giá
+    if (!draftItems[idx].product_id && isOpen && hits.length > 0 && String(e.target.value || '').trim()) {
+      const chosen = hits[vRowSuggestActive[idx] || 0];
+      if (chosen) {
+        e.preventDefault();
+        pickVoucherRowProduct(idx, chosen.id, type, true);
+        return;
+      }
+    }
+    if (box) box.style.display = 'none';
+    return;
+  }
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!draftItems[idx].product_id) {
+      if (hits.length > 0 && String(e.target.value || '').trim()) {
+        const chosen = hits[vRowSuggestActive[idx] || 0];
+        if (chosen) {
+          pickVoucherRowProduct(idx, chosen.id, type, true);
+          return;
+        }
+      }
+      renderVoucherRowSuggest(idx, type);
+      return;
+    }
+    // Đã chọn hàng hóa rồi -> Enter thêm ngay dòng trống mới
+    if (box) box.style.display = 'none';
+    addVoucherLine(type, true);
+  }
+}
+
+function pickVoucherRowProduct(idx, prodId, type, focusQty = false) {
+  const p = (state.master.products || []).find((x) => Number(x.id) === Number(prodId));
+  if (!p) return;
+  draftItems[idx].product_id = Number(p.id);
+  draftItems[idx].to_product_id = Number(p.id);
+  draftItems[idx].search_text = `${p.code} - ${p.name}`;
   draftItems[idx].unit_id = p.base_unit_id;
   draftItems[idx].conversion_rate = 1;
   draftItems[idx].unit_price = p.default_import_price || 0;
@@ -907,6 +951,68 @@ function onLineProdChange(idx, prodId, type) {
     draftItems[idx].qty_input = 0;
   }
   renderVoucherLines(type);
+  if (focusQty) {
+    setTimeout(() => {
+      const qtyEl = document.getElementById(`vLineQty_${idx}`);
+      if (qtyEl) { qtyEl.focus(); qtyEl.select(); }
+    }, 20);
+  }
+}
+
+function renderVoucherLines(type) {
+  const tbody = document.getElementById('vLinesBody');
+  const prodOpts = (sel) => `<option value="">-- Chọn mã mới --</option>` + state.master.products.map((p) => `<option value="${p.id}" ${p.id == sel ? 'selected' : ''}>${escHtml(p.code)} - ${escHtml(p.name)}</option>`).join('');
+  const locOpts = (sel) => `<option value="">--</option>` + state.master.locations.map((l) => `<option value="${l.id}" ${l.id == sel ? 'selected' : ''}>${escHtml(l.code)}</option>`).join('');
+  const showStockHint = type === 'PX' || type === 'CK' || type === 'CM';
+  const showLoc = getVoucherShowLoc();
+
+  tbody.innerHTML = draftItems.map((it, idx) => {
+    const p = it.product_id ? state.master.products.find((x) => Number(x.id) === Number(it.product_id)) : null;
+    const displayVal = p ? `${p.code} - ${p.name}` : (it.search_text || '');
+    const convs = p ? state.master.conversions.filter((c) => c.product_id == p.id) : [];
+    const unitOpts = p
+      ? [
+          `<option value="${p.base_unit_id}|1" ${it.unit_id == p.base_unit_id ? 'selected' : ''}>${escHtml(p.base_unit_name)} (x1)</option>`,
+          ...convs.map((c) => `<option value="${c.unit_id}|${c.conversion_rate}" ${it.unit_id == c.unit_id ? 'selected' : ''}>${escHtml(c.unit_name)} (x${c.conversion_rate})</option>`)
+        ].join('')
+      : `<option value="">--</option>`;
+    const lineAmt = p ? Number(it.qty_input || 0) * Number(it.conversion_rate || 1) * Number(it.unit_price || 0) : 0;
+
+    return `<tr>
+      <td>
+        <div class="v-prod-combo">
+          <input type="text" class="v-prod-input" id="vLineProd_${idx}" autocomplete="off"
+                 value="${escHtml(displayVal)}"
+                 placeholder="Gõ tên hoặc mã vật tư..."
+                 oninput="onVoucherProdInput(${idx}, this.value, '${type}')"
+                 onfocus="onVoucherProdFocus(${idx}, '${type}')"
+                 onkeydown="onVoucherProdKeyDown(event, ${idx}, '${type}')" />
+          <div id="vLineSuggest_${idx}" class="v-prod-suggest" style="display:none"></div>
+        </div>
+        ${(showStockHint && p) ? `<div style="font-size:11px;margin-top:2px;color:${Number(p.current_stock) <= 0 ? '#dc2626' : '#0f766e'}">Tồn: <b>${fmtNum(p.current_stock)} ${escHtml(p.base_unit_name || '')}</b></div>` : ''}
+      </td>
+      ${type === 'CM' ? `
+        <td><select onchange="draftItems[${idx}].to_product_id=Number(this.value)" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')">${prodOpts(it.to_product_id)}</select></td>
+        <td><input type="number" step="any" style="width:72px" value="${it.to_qty_base}" onfocus="this.select()" onchange="draftItems[${idx}].to_qty_base=Number(this.value)" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" /></td>
+      ` : ''}
+      <td><select id="vLineUnit_${idx}" onchange="onLineUnitChange(${idx}, this.value, '${type}')" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" ${!p ? 'disabled' : ''}>${unitOpts}</select></td>
+      ${type === 'KK' ? (() => {
+        const bookStock = p ? Number(p.current_stock || 0) : 0;
+        const actualVal = p ? (it.actual_qty !== undefined ? it.actual_qty : (bookStock + Number(it.qty_input || 0))) : 0;
+        const diffVal = Number((actualVal - bookStock).toFixed(4));
+        return `
+          <td class="num" style="color:#475569">${fmtNum(bookStock)}</td>
+          <td><input id="vLineQty_${idx}" type="number" step="any" style="width:80px" value="${actualVal}" onfocus="this.select()" onchange="onKKActualChange(${idx}, this.value, ${bookStock})" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" /></td>
+          <td class="num"><b style="color:${diffVal < 0 ? '#dc2626' : (diffVal > 0 ? '#16a34a' : '#64748b')}">${diffVal > 0 ? '+' : ''}${fmtNum(diffVal)}</b></td>
+        `;
+      })() : `<td><input id="vLineQty_${idx}" type="number" step="any" style="width:78px;text-align:right" value="${it.qty_input}" onfocus="this.select()" oninput="onLineQtyInput(${idx}, this.value, '${type}')" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" /></td>`}
+      <td><input id="vLinePrice_${idx}" type="number" step="any" style="width:102px;text-align:right" value="${it.unit_price}" onfocus="this.select()" oninput="onLinePriceInput(${idx}, this.value, '${type}')" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" /></td>
+      <td class="num" id="vLineAmt_${idx}" style="font-weight:600;white-space:nowrap">${fmtMoney(lineAmt)}</td>
+      <td class="${showLoc ? '' : 'hidden'}"><select onchange="draftItems[${idx}].location_id=this.value?Number(this.value):null" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')">${locOpts(it.location_id)}</select></td>
+      <td><button type="button" tabindex="-1" class="btn btn-danger" style="padding:2px 7px;font-size:12px" onclick="draftItems.splice(${idx},1);if(!draftItems.length)addVoucherLine('${type}',true);else renderVoucherLines('${type}')">✕</button></td>
+    </tr>`;
+  }).join('');
+  updateVoucherSummary(type);
 }
 
 function onLineUnitChange(idx, val, type) {
@@ -1019,11 +1125,10 @@ function applyMultiPickToVoucher() {
     return appAlert('Vui lòng tick chọn ít nhất 1 vật tư!');
   }
   const existingIds = new Set(draftItems.map((it) => Number(it.product_id)));
-  const isSingleDefaultPlaceholder = draftItems.length === 1 && !editingVoucherId && Number(draftItems[0].qty_input) === 1 && !multiPickSelectedIds.has(Number(draftItems[0].product_id));
-  if (isSingleDefaultPlaceholder) {
-    draftItems = [];
-    existingIds.clear();
-  }
+  // Loại bỏ các dòng trống chưa chọn hàng hóa
+  draftItems = draftItems.filter((it) => Boolean(it.product_id));
+  existingIds.clear();
+  draftItems.forEach((it) => existingIds.add(Number(it.product_id)));
 
   let added = 0;
   for (const p of state.master.products || []) {
@@ -1048,15 +1153,21 @@ function applyMultiPickToVoucher() {
 }
 
 async function submitVoucher(type, printAfter = false) {
-  if (!draftItems || draftItems.length === 0) {
-    return appAlert('Phiếu phải có ít nhất 1 dòng hàng hóa!');
+  // Tự bỏ qua các dòng trống chưa nhập gì (trường hợp bấm Enter dư 1 dòng cuối)
+  const nonEmptyItems = (draftItems || []).filter((it) => it.product_id || String(it.search_text || '').trim());
+  if (nonEmptyItems.length === 0) {
+    return appAlert('Phiếu phải có ít nhất 1 dòng hàng hóa đã chọn!');
   }
-  if (type !== 'KK' && draftItems.some((it) => Number(it.qty_input) <= 0)) {
+  const invalidIdx = nonEmptyItems.findIndex((it) => !it.product_id);
+  if (invalidIdx !== -1) {
+    return appAlert(`Dòng số ${invalidIdx + 1} chưa chọn vật tư hợp lệ từ danh sách gợi ý! Hãy gõ tên vật tư và chọn trong danh sách.`);
+  }
+  if (type !== 'KK' && nonEmptyItems.some((it) => Number(it.qty_input) <= 0)) {
     return appAlert('Số lượng trên từng dòng phải lớn hơn 0!');
   }
   const finalItems = type === 'KK'
-    ? draftItems.filter((it) => Math.abs(Number(it.qty_input || 0)) > 1e-9)
-    : draftItems;
+    ? nonEmptyItems.filter((it) => Math.abs(Number(it.qty_input || 0)) > 1e-9)
+    : nonEmptyItems;
   if (type === 'KK' && finalItems.length === 0) {
     return appAlert('Tất cả vật tư đang khớp đúng tồn sổ sách (chênh lệch = 0), không cần lập phiếu điều chỉnh!');
   }
@@ -1065,7 +1176,7 @@ async function submitVoucher(type, printAfter = false) {
   if (['PX', 'CK', 'CM'].includes(type)) {
     const whId = Number(document.getElementById('vWh').value);
     const needByProd = new Map();
-    for (const it of draftItems) {
+    for (const it of finalItems) {
       const pid = Number(it.product_id);
       const qtyBase = Number(it.qty_input || 0) * Number(it.conversion_rate || 1);
       needByProd.set(pid, (needByProd.get(pid) || 0) + qtyBase);
