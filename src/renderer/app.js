@@ -1843,7 +1843,15 @@ async function runCalcCost() {
 
 let lastReportExport = null;
 let cachedNxtRows = [];
+let nxtStatusFilter = 'ALL';
+
+function setNXTStatusFilter(status) {
+  nxtStatusFilter = status;
+  renderNXTTable();
+}
+
 async function openNXTReport() {
+  nxtStatusFilter = 'ALL';
   const whOpts = `<option value="">-- Tất cả kho --</option>` + state.master.warehouses.map((w) => `<option value="${w.id}" ${w.id == state.activeWarehouseId ? 'selected' : ''}>${escHtml(w.name)}</option>`).join('');
   openModal('Báo cáo Tổng hợp Nhập - Xuất - Tồn', `
     <div class="filter-bar">
@@ -1864,6 +1872,7 @@ async function openNXTReport() {
         <input type="checkbox" id="rOnlyActive" onchange="renderNXTTable()" /> Chỉ hiện mã có phát sinh / còn tồn
       </label>
     </div>
+    <div id="nxtStatusBar" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px"></div>
     <div id="nxtTableWrap"></div>
   `, `<button class="btn btn-secondary" onclick="closeModal()">Đóng</button>`);
   loadNXTData();
@@ -1881,13 +1890,49 @@ async function loadNXTData() {
 function renderNXTTable() {
   const kw = document.getElementById('rSearch')?.value?.trim() || '';
   const onlyActive = !!document.getElementById('rOnlyActive')?.checked;
-  let rows = cachedNxtRows || [];
+  let baseRows = cachedNxtRows || [];
   if (onlyActive) {
-    rows = rows.filter((r) => Number(r.open_qty) !== 0 || Number(r.in_qty) !== 0 || Number(r.out_qty) !== 0 || Number(r.close_qty) !== 0);
+    baseRows = baseRows.filter((r) => Number(r.open_qty) !== 0 || Number(r.in_qty) !== 0 || Number(r.out_qty) !== 0 || Number(r.close_qty) !== 0);
   }
   if (kw) {
-    rows = searchProductsSmart(rows, kw);
+    baseRows = searchProductsSmart(baseRows, kw);
   }
+
+  const isNeg = (r) => Number(r.close_qty || 0) < -1e-9 || Number(r.close_amt || 0) < -1e-9;
+  const isLow = (r) => Number(r.min_stock || 0) > 0 && Number(r.close_qty || 0) < Number(r.min_stock || 0);
+  const isPos = (r) => Number(r.close_qty || 0) > 1e-9;
+  const isZero = (r) => Math.abs(Number(r.close_qty || 0)) <= 1e-9;
+  const isMoved = (r) => Math.abs(Number(r.in_qty || 0)) > 1e-9 || Math.abs(Number(r.out_qty || 0)) > 1e-9;
+
+  const negCount = baseRows.filter(isNeg).length;
+  const lowCount = baseRows.filter(isLow).length;
+  const posCount = baseRows.filter(isPos).length;
+  const zeroCount = baseRows.filter(isZero).length;
+  const movedCount = baseRows.filter(isMoved).length;
+
+  const statusBar = document.getElementById('nxtStatusBar');
+  if (statusBar) {
+    const pill = (key, label, styleActive, styleIdle) => {
+      const active = nxtStatusFilter === key;
+      return `<button type="button" class="btn-compact" onclick="setNXTStatusFilter('${key}')" style="${active ? styleActive : styleIdle};font-weight:${active ? '700' : '600'}">${label}</button>`;
+    };
+    statusBar.innerHTML = [
+      pill('ALL', `Tất cả (${baseRows.length})`, 'background:#1e40af;color:#fff;border-color:#1e40af', 'background:#f8fafc;color:#334155;border-color:#cbd5e1'),
+      pill('NEGATIVE', `🔴 Tồn âm báo đỏ (${negCount})`, 'background:#dc2626;color:#fff;border-color:#dc2626', 'background:#fef2f2;color:#dc2626;border-color:#fca5a5'),
+      pill('LOW_STOCK', `⚠️ Dưới tồn tối thiểu (${lowCount})`, 'background:#d97706;color:#fff;border-color:#d97706', 'background:#fffbeb;color:#b45309;border-color:#fcd34d'),
+      pill('POSITIVE', `🟢 Còn tồn > 0 (${posCount})`, 'background:#15803d;color:#fff;border-color:#15803d', 'background:#f0fdf4;color:#15803d;border-color:#86efac'),
+      pill('ZERO', `⬜ Hết hàng = 0 (${zeroCount})`, 'background:#475569;color:#fff;border-color:#475569', 'background:#f8fafc;color:#475569;border-color:#cbd5e1'),
+      pill('MOVED', `🔄 Có Nhập/Xuất (${movedCount})`, 'background:#0369a1;color:#fff;border-color:#0369a1', 'background:#f0f9ff;color:#0369a1;border-color:#7dd3fc'),
+    ].join('');
+  }
+
+  let rows = baseRows;
+  if (nxtStatusFilter === 'NEGATIVE') rows = baseRows.filter(isNeg);
+  else if (nxtStatusFilter === 'LOW_STOCK') rows = baseRows.filter(isLow);
+  else if (nxtStatusFilter === 'POSITIVE') rows = baseRows.filter(isPos);
+  else if (nxtStatusFilter === 'ZERO') rows = baseRows.filter(isZero);
+  else if (nxtStatusFilter === 'MOVED') rows = baseRows.filter(isMoved);
+
   const canCost = state.user?.can_view_cost;
   const sumOpen = rows.reduce((s, r) => s + Number(r.open_qty || 0), 0);
   const sumIn = rows.reduce((s, r) => s + Number(r.in_qty || 0), 0);
@@ -1896,7 +1941,7 @@ function renderNXTTable() {
   const sumAmt = rows.reduce((s, r) => s + Number(r.close_amt || 0), 0);
 
   lastReportExport = {
-    title: 'BÁO CÁO TỔNG HỢP NHẬP - XUẤT - TỒN',
+    title: nxtStatusFilter === 'NEGATIVE' ? 'DANH SÁCH VẬT TƯ TỒN ÂM (BÁO ĐỎ)' : 'BÁO CÁO TỔNG HỢP NHẬP - XUẤT - TỒN',
     columns: [
       { key: 'code', label: 'Mã hàng', width: 15 }, { key: 'name', label: 'Tên hàng hóa / Vật tư', width: 36 },
       { key: 'unit_name', label: 'ĐVT', width: 10 },
@@ -1912,7 +1957,11 @@ function renderNXTTable() {
     <table class="data-table doc-table">
       <thead><tr><th>Mã</th><th>Tên vật tư</th><th>ĐVT</th><th class="num">Tồn đầu</th><th class="num">Nhập</th><th class="num">Xuất</th><th class="num">Tồn cuối</th>${canCost ? '<th class="num">Giá trị cuối</th>' : ''}</tr></thead>
       <tbody>
-        ${rows.map((r) => `<tr><td>${escHtml(r.code)}</td><td>${escHtml(r.name)}</td><td>${escHtml(r.unit_name)}</td><td class="num">${fmtNum(r.open_qty)}</td><td class="num">${fmtNum(r.in_qty)}</td><td class="num">${fmtNum(r.out_qty)}</td><td class="num"><b style="${Number(r.close_qty) < 0 ? 'color:#dc2626' : ''}">${fmtNum(r.close_qty)}</b></td>${canCost ? `<td class="num">${fmtMoney(r.close_amt)}</td>` : ''}</tr>`).join('') || `<tr><td colspan="${canCost ? 8 : 7}" style="text-align:center;color:#64748b">Không có vật tư nào phù hợp bộ lọc.</td></tr>`}
+        ${rows.map((r) => {
+          const neg = isNeg(r);
+          const rowStyle = neg ? 'background:#fef2f2;' : '';
+          return `<tr style="${rowStyle}"><td>${neg ? '<span style="color:#dc2626;font-weight:700">🔴 </span>' : ''}${escHtml(r.code)}</td><td style="${neg ? 'color:#991b1b;font-weight:600' : ''}">${escHtml(r.name)}</td><td>${escHtml(r.unit_name)}</td><td class="num">${fmtNum(r.open_qty)}</td><td class="num">${fmtNum(r.in_qty)}</td><td class="num">${fmtNum(r.out_qty)}</td><td class="num"><b style="${neg ? 'color:#dc2626' : ''}">${fmtNum(r.close_qty)}</b></td>${canCost ? `<td class="num" style="${neg ? 'color:#dc2626;font-weight:700' : ''}">${fmtMoney(r.close_amt)}</td>` : ''}</tr>`;
+        }).join('') || `<tr><td colspan="${canCost ? 8 : 7}" style="text-align:center;color:#64748b">Không có vật tư nào phù hợp bộ lọc.</td></tr>`}
       </tbody>
       <tfoot>
         <tr style="background:#f1f5f9;font-weight:700">
@@ -1920,8 +1969,8 @@ function renderNXTTable() {
           <td class="num">${fmtNum(sumOpen)}</td>
           <td class="num">${fmtNum(sumIn)}</td>
           <td class="num">${fmtNum(sumOut)}</td>
-          <td class="num">${fmtNum(sumClose)}</td>
-          ${canCost ? `<td class="num">${fmtMoney(sumAmt)}</td>` : ''}
+          <td class="num" style="${sumClose < 0 ? 'color:#dc2626' : ''}">${fmtNum(sumClose)}</td>
+          ${canCost ? `<td class="num" style="${sumAmt < 0 ? 'color:#dc2626' : ''}">${fmtMoney(sumAmt)}</td>` : ''}
         </tr>
       </tfoot>
     </table>
@@ -2341,11 +2390,62 @@ function applyYearEndAiToTable() {
     applied++;
   }
   renderYearEndAuditTable();
+  saveYearEndAuditDraft(false);
   toggleYearEndAiScanPanel(false);
   yearEndAiFiles = [];
   yearEndAiPasted = [];
   yearEndAiPreview = null;
   showToast(`✨ Đã tự động điền số lượng kiểm kê thực tế cho ${applied} vật tư từ ảnh chụp!`);
+}
+
+function _getYearEndDraftKey(whId) {
+  return `nghia_kwa_ye_audit_v1_${whId || 'ALL'}`;
+}
+
+function _updateYearEndDraftStatus(msg) {
+  const el = document.getElementById('yeDraftStatus');
+  if (el) el.textContent = msg || '';
+}
+
+function saveYearEndAuditDraft(showFeedback = false) {
+  try {
+    const whId = document.getElementById('yeWh')?.value || '';
+    const auditDate = document.getElementById('yeDate')?.value || todayISO();
+    const counts = {};
+    let savedCount = 0;
+    for (const r of yearEndAuditRows) {
+      if (r.actual_str !== '' && r.actual_str !== null && r.actual_str !== undefined) {
+        counts[String(r.product_id)] = String(r.actual_str);
+        savedCount++;
+      }
+    }
+    const nowTime = new Date().toLocaleTimeString('vi-VN', { hour12: false });
+    if (savedCount === 0) {
+      localStorage.removeItem(_getYearEndDraftKey(whId));
+      _updateYearEndDraftStatus('Chưa có dữ liệu nháp kiểm kê');
+      if (showFeedback) showToast('Hiện chưa nhập số thực tế nào để lưu nháp.');
+      return;
+    }
+    localStorage.setItem(_getYearEndDraftKey(whId), JSON.stringify({
+      updatedAt: nowTime,
+      auditDate,
+      counts
+    }));
+    _updateYearEndDraftStatus(`💾 Đã tự động lưu nháp lúc ${nowTime} (${savedCount} mã)`);
+    if (showFeedback) showToast(`💾 Đã lưu nháp kiểm kê thành công (${savedCount} mã)! Đóng cửa sổ hay tắt máy vẫn giữ nguyên.`);
+  } catch (err) {
+    console.error('saveYearEndAuditDraft error:', err);
+  }
+}
+
+async function clearYearEndAuditDraft() {
+  const whId = document.getElementById('yeWh')?.value || '';
+  if (!(await appConfirm('Xóa toàn bộ số lượng kiểm kê thực tế đã nhập nháp của kho này để kiểm đếm lại từ đầu?'))) return;
+  try { localStorage.removeItem(_getYearEndDraftKey(whId)); } catch {}
+  yearEndAuditRows.forEach((r) => { r.actual_str = ''; });
+  renderYearEndAuditTable();
+  _updateYearEndDraftStatus('Đã xóa nháp kiểm kê');
+  showToast('🗑️ Đã xóa nháp kiểm kê của kho này!');
 }
 
 async function openYearEndStockCheckModal() {
@@ -2361,7 +2461,7 @@ async function openYearEndStockCheckModal() {
       </div>
       <div class="form-group">
         <label>Ngày kiểm kê</label>
-        <input type="date" id="yeDate" value="${todayISO()}" />
+        <input type="date" id="yeDate" value="${todayISO()}" onchange="saveYearEndAuditDraft(false)" />
       </div>
       <div class="form-group" style="flex:1;min-width:200px">
         <label>Tìm nhanh mã / tên vật tư</label>
@@ -2414,17 +2514,45 @@ async function loadYearEndAuditData() {
   const whId = document.getElementById('yeWh')?.value || null;
   const fresh = await callApi(window.api.getMasterData(whId));
   const prods = fresh?.products || [];
-  yearEndAuditRows = prods.map((p) => ({
-    product_id: Number(p.id),
-    code: p.code || '',
-    name: p.name || '',
-    unit_id: p.base_unit_id,
-    unit_name: p.base_unit_name || '',
-    book_qty: Number(p.current_stock || 0),
-    unit_price: Number(p.default_import_price || 0),
-    actual_str: '' // Để trống cho người dùng nhập số đếm thực tế
-  }));
+
+  let savedCounts = {};
+  let savedTime = '';
+  try {
+    const raw = localStorage.getItem(_getYearEndDraftKey(whId || ''));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.counts && typeof parsed.counts === 'object') {
+        savedCounts = parsed.counts;
+        savedTime = parsed.updatedAt || '';
+        const dateEl = document.getElementById('yeDate');
+        if (dateEl && parsed.auditDate) dateEl.value = parsed.auditDate;
+      }
+    }
+  } catch {}
+
+  let restoredCount = 0;
+  yearEndAuditRows = prods.map((p) => {
+    const pid = Number(p.id);
+    const savedVal = savedCounts[String(pid)];
+    const actual_str = (savedVal !== undefined && savedVal !== null && savedVal !== '') ? String(savedVal) : '';
+    if (actual_str !== '') restoredCount++;
+    return {
+      product_id: pid,
+      code: p.code || '',
+      name: p.name || '',
+      unit_id: p.base_unit_id,
+      unit_name: p.base_unit_name || '',
+      book_qty: Number(p.current_stock || 0),
+      unit_price: Number(p.default_import_price || 0),
+      actual_str
+    };
+  });
   renderYearEndAuditTable();
+  if (restoredCount > 0) {
+    _updateYearEndDraftStatus(`💾 Đã khôi phục bản nháp (${restoredCount} mã${savedTime ? ` — lưu lúc ${savedTime}` : ''})`);
+  } else {
+    _updateYearEndDraftStatus('💡 Tự động lưu nháp ngay khi bạn nhập số (đóng cửa sổ không bị mất)');
+  }
 }
 
 function setYearEndFilter(f) {
@@ -2437,6 +2565,7 @@ function fillAllYearEndMatchBook() {
     if (r.actual_str === '') r.actual_str = String(r.book_qty);
   });
   renderYearEndAuditTable();
+  saveYearEndAuditDraft(false);
   showToast('⚡ Đã điền nhanh SL thực tế bằng tồn sổ sách cho các dòng chưa nhập!');
 }
 
@@ -2532,6 +2661,7 @@ function onYearEndActualInput(prodId, val) {
     else amtCell.innerHTML = `<b style="color:${st.status === 'SHORT' ? '#dc2626' : '#16a34a'}">${st.diffAmt > 0 ? '+' : ''}${fmtMoney(st.diffAmt)}</b>`;
   }
   updateYearEndKpiBar();
+  saveYearEndAuditDraft(false);
 }
 
 function onYearEndInputKeyDown(e, visibleIdx) {
