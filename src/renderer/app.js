@@ -2763,7 +2763,7 @@ async function openCloudSyncHub() {
           <div style="font-size:12.5px;color:#475569;margin-top:4px">Tải bản dữ liệu <b>mới nhất</b> trên đám mây về máy này để xem tồn kho và báo cáo mới nhất.</div>
         </div>
         <div style="display:flex;flex-direction:column;gap:6px">
-          <button type="button" class="btn btn-primary" style="width:100%;padding:9px;font-weight:700" onclick="pullLatestFromCloudUI()">⬇️ Tải bản MỚI NHẤT về máy</button>
+          <button type="button" class="btn btn-primary" style="width:100%;padding:9px;font-weight:700" onclick="pullLatestFromCloudUI(this)">⬇️ Tải bản MỚI NHẤT về máy</button>
           <button type="button" class="btn btn-secondary" style="width:100%;padding:6px;font-size:12.5px" onclick="pushModalBack(() => openCloudSyncHub());openGitHubRestoreModal()">📋 Chọn bản sao lưu cũ hơn...</button>
         </div>
       </div>
@@ -2775,7 +2775,23 @@ async function openCloudSyncHub() {
   `);
 }
 
-async function pullLatestFromCloudUI() {
+async function syncWarehousesAfterRestore() {
+  state.masterDirty = true;
+  await refreshGlobalState(true);
+  const allWhs = state.master?.warehouses || [];
+  if (state.user && allWhs.length > 0) {
+    if (state.user.role === 'ADMIN') {
+      state.user.warehouses = allWhs;
+    }
+    const stillValid = allWhs.some((w) => String(w.id) === String(state.activeWarehouseId));
+    if (!stillValid && state.activeWarehouseId !== null && state.activeWarehouseId !== '') {
+      state.activeWarehouseId = allWhs[0].id;
+    }
+    renderHeaderUserAndWarehouses();
+  }
+}
+
+async function pullLatestFromCloudUI(btnEl) {
   const cfg = await callApi(window.api.ghLoadConfig());
   if (!cfg.owner || !cfg.repo || !cfg.token) {
     showToast('Chưa cấu hình Đồng bộ đám mây!');
@@ -2783,16 +2799,22 @@ async function pullLatestFromCloudUI() {
   }
   const ok = await appConfirm('Tải bản dữ liệu mới nhất từ đám mây về máy này? (Dữ liệu cũ trên máy sẽ được tự động sao lưu dự phòng trước khi thay thế)', '☁️⬇️ Xác nhận tải dữ liệu từ đám mây');
   if (!ok) return;
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang tải dữ liệu từ đám mây...'; }
   showToast('☁️⬇️ Đang tải dữ liệu mới nhất từ đám mây...');
-  const res = await callApi(window.api.ghPullLatest());
-  if (res?.pulled) {
-    state.masterDirty = true;
-    await refreshGlobalState(true);
-    closeModal(true);
-    await switchModule('home');
-    showToast(`☁️⬇️ Đã tải dữ liệu mới nhất thành công (${res.label})!`);
-  } else {
-    showToast(res?.message || 'Chưa có bản sao lưu nào trên đám mây.');
+  try {
+    const res = await callApi(window.api.ghPullLatest());
+    if (res?.pulled) {
+      await syncWarehousesAfterRestore();
+      closeModal(true);
+      await switchModule('home');
+      const detail = (res.product_count !== undefined) ? ` — Hiện có ${res.product_count} vật tư, ${res.voucher_count ?? 0} chứng từ` : '';
+      showToast(`☁️⬇️ Tải dữ liệu thành công (${res.label})${detail}!`);
+    } else {
+      await appAlert(res?.message || 'Chưa có bản sao lưu nào trên đám mây.', 'Thông báo');
+    }
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; }
   }
 }
 
@@ -2826,8 +2848,13 @@ async function openGitHubRestoreModal() {
 }
 async function restoreFromGitHubUI(repoPath) {
   if (!(await appConfirm(`Khôi phục dữ liệu từ ${repoPath}?`))) return;
-  await callApi(window.api.ghRestore(repoPath));
-  state.masterDirty = true; closeModal(true); showToast('Khôi phục dữ liệu từ đám mây thành công!'); switchModule('home');
+  showToast('☁️⬇️ Đang khôi phục dữ liệu từ đám mây...');
+  const res = await callApi(window.api.ghRestore(repoPath));
+  await syncWarehousesAfterRestore();
+  closeModal(true);
+  await switchModule('home');
+  const detail = (res && res.product_count !== undefined) ? ` (${res.product_count} vật tư, ${res.voucher_count ?? 0} chứng từ)` : '';
+  showToast(`☁️⬇️ Khôi phục dữ liệu từ đám mây thành công${detail}!`);
 }
 
 async function openSafeVaultModal() {

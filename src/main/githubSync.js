@@ -85,23 +85,60 @@ class GitHubSyncService {
 
   _decryptBuffer(buf, password) {
     if (buf.subarray(0, 4).toString('utf8') !== 'KHO1') return buf; // Không mã hóa
-    if (!password) throw new Error('Bản sao lưu trên GitHub có mã hóa AES-256. Vui lòng nhập Mật khẩu khôi phục!');
-    const salt = buf.subarray(4, 20);
-    const iv = buf.subarray(20, 32);
-    const tag = buf.subarray(32, 48);
-    const data = buf.subarray(48);
-    const key = crypto.scryptSync(password, salt, 32);
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-    decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(data), decipher.final()]);
+    if (!password) {
+      throw new Error('Bản sao lưu trên đám mây có mã hóa AES-256. Hãy vào "⚙️ Cấu hình kết nối" và nhập đúng Mật khẩu mã hóa (giống máy đã đẩy lên)!');
+    }
+    try {
+      const salt = buf.subarray(4, 20);
+      const iv = buf.subarray(20, 32);
+      const tag = buf.subarray(32, 48);
+      const data = buf.subarray(48);
+      const key = crypto.scryptSync(password, salt, 32);
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(data), decipher.final()]);
+    } catch {
+      throw new Error('Sai Mật khẩu mã hóa (Mật khẩu khôi phục)! Mật khẩu trên máy này không khớp với máy đã đẩy dữ liệu lên. Hãy vào "⚙️ Cấu hình kết nối" và nhập đúng cùng 1 mật khẩu trên cả 2 máy.');
+    }
   }
 
   async _getFileMeta(cfg, repoPath) {
-    const url = `${GITHUB_API}/repos/${cfg.owner}/${cfg.repo}/contents/${repoPath}?ref=${cfg.branch}`;
-    const res = await fetch(url, { headers: this._headers(cfg.token) });
+    const url = `${GITHUB_API}/repos/${cfg.owner}/${cfg.repo}/contents/${repoPath}?ref=${encodeURIComponent(cfg.branch)}&_t=${Date.now()}`;
+    const res = await fetch(url, { headers: this._headers(cfg.token), cache: 'no-store' });
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`GitHub API lỗi (${res.status}): ${await res.text()}`);
     return res.json();
+  }
+
+  async _downloadFileBuffer(cfg, fileObj) {
+    if (fileObj.content && fileObj.encoding === 'base64') {
+      return Buffer.from(fileObj.content.replace(/\s+/g, ''), 'base64');
+    }
+    // Ưu tiên Git Blobs API (hỗ trợ file > 1MB tới 100MB trên Private Repo ổn định tuyệt đối)
+    if (fileObj.sha) {
+      const blobUrl = `${GITHUB_API}/repos/${cfg.owner}/${cfg.repo}/git/blobs/${fileObj.sha}`;
+      const res = await fetch(blobUrl, {
+        headers: {
+          ...this._headers(cfg.token),
+          Accept: 'application/vnd.github.raw+json'
+        },
+        cache: 'no-store'
+      });
+      if (res.ok) {
+        return Buffer.from(await res.arrayBuffer());
+      }
+    }
+    if (fileObj.download_url) {
+      const res = await fetch(fileObj.download_url, { cache: 'no-store' });
+      if (res.ok) return Buffer.from(await res.arrayBuffer());
+      const resAuth = await fetch(fileObj.download_url, {
+        headers: { Authorization: `Bearer ${cfg.token}`, 'User-Agent': 'NGHIA-KWA/2.0' },
+        cache: 'no-store'
+      });
+      if (resAuth.ok) return Buffer.from(await resAuth.arrayBuffer());
+      throw new Error(`Tải file sao lưu thất bại (${resAuth.status})`);
+    }
+    throw new Error('Không tải được nội dung file sao lưu từ GitHub.');
   }
 
   async _putFile(cfg, repoPath, buffer, message) {
@@ -307,50 +344,113 @@ class GitHubSyncService {
     return results;
   }
 
-  async restoreFromGitHub(repoFilePath, targetDbPath, localBackupDir) {
+  async downloadVerifiedDbFromGitHub(repoFilePath) {
     const cfg = this.loadConfig();
-    const fileObj = await this._getFileMeta(cfg, repoFilePath);
-    if (!fileObj) throw new Error('Không tìm thấy file sao lưu trên GitHub.');
-
-    let encryptedOrGz;
-    if (fileObj.content && fileObj.encoding === 'base64') {
-      encryptedOrGz = Buffer.from(fileObj.content.replace(/\s+/g, ''), 'base64');
-    } else if (fileObj.download_url) {
-      const res = await fetch(fileObj.download_url, { headers: this._headers(cfg.token) });
-      if (!res.ok) throw new Error(`Tải file sao lưu thất bại (${res.status})`);
-      encryptedOrGz = Buffer.from(await res.arrayBuffer());
-    } else {
-      throw new Error('Không tải được nội dung file sao lưu từ GitHub.');
+    if (!cfg.owner || !cfg.repo || !cfg.token) {
+      throw new Error('Chưa cấu hình Đồng bộ đám mây (Owner / Repo / Token).');
     }
+    const fileObj = await this._getFileMeta(cfg, repoFilePath);
+    if (!fileObj) throw new Error(`Không tìm thấy file sao lưu trên đám mây (${repoFilePath}).`);
 
+    const encryptedOrGz = await this._downloadFileBuffer(cfg, fileObj);
     const gzBuf = this._decryptBuffer(encryptedOrGz, cfg.encryptionKey);
-    const dbBuf = zlib.gunzipSync(gzBuf);
+    let dbBuf;
+    try {
+      dbBuf = zlib.gunzipSync(gzBuf);
+    } catch {
+      throw new Error('Giải nén file sao lưu thất bại (file có thể bị hỏng hoặc sai mật khẩu mã hóa).');
+    }
 
     // Kiểm tra header file SQLite hợp lệ ("SQLite format 3\0")
     if (dbBuf.subarray(0, 15).toString('utf8') !== 'SQLite format 3') {
       throw new Error('File tải về không phải cơ sở dữ liệu SQLite hợp lệ!');
     }
+    return dbBuf;
+  }
+
+  async writeVerifiedDbToDisk(dbBuf, targetDbPath, localBackupDir) {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const retryOp = async (fn, retries = 6) => {
+      let lastErr;
+      for (let i = 0; i < retries; i++) {
+        try {
+          return fn();
+        } catch (err) {
+          lastErr = err;
+          if (err && (err.code === 'EBUSY' || err.code === 'EPERM' || err.code === 'EACCES')) {
+            await sleep(150 * (i + 1));
+            continue;
+          }
+          throw err;
+        }
+      }
+      throw lastErr;
+    };
 
     // Sao lưu dự phòng bản cục bộ hiện tại trước khi ghi đè
     if (fs.existsSync(targetDbPath)) {
       fs.mkdirSync(localBackupDir, { recursive: true });
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-      fs.copyFileSync(targetDbPath, path.join(localBackupDir, `pre_restore_${stamp}.db`));
+      try {
+        await retryOp(() => fs.copyFileSync(targetDbPath, path.join(localBackupDir, `pre_restore_${stamp}.db`)));
+      } catch {
+        // Không để lỗi sao lưu dự phòng phụ chặn quá trình khôi phục chính
+      }
     }
 
-    fs.writeFileSync(targetDbPath, dbBuf);
-    // Xóa file WAL/SHM cũ nếu còn sót
+    // Xóa file WAL/SHM cũ trước khi ghi file mới (tránh SQLite đọc lại WAL cũ!)
     for (const suffix of ['-wal', '-shm']) {
-      if (fs.existsSync(targetDbPath + suffix)) fs.unlinkSync(targetDbPath + suffix);
+      if (fs.existsSync(targetDbPath + suffix)) {
+        await retryOp(() => fs.unlinkSync(targetDbPath + suffix));
+      }
+    }
+
+    const tmpTarget = `${targetDbPath}.incoming`;
+    fs.writeFileSync(tmpTarget, dbBuf);
+    try {
+      await retryOp(() => fs.renameSync(tmpTarget, targetDbPath));
+    } catch {
+      await retryOp(() => fs.writeFileSync(targetDbPath, dbBuf));
+      if (fs.existsSync(tmpTarget)) {
+        try { fs.unlinkSync(tmpTarget); } catch {}
+      }
     }
     return true;
   }
-  async pullLatestFromGitHub(dbPath, localBackupDir) {
+
+  async resolveLatestSnapshotInfo() {
+    const cfg = this.loadConfig();
+    if (!cfg.owner || !cfg.repo || !cfg.token) {
+      return null;
+    }
+    const latestMeta = await this._getFileMeta(cfg, 'latest/metadata.json');
+    if (latestMeta && latestMeta.content) {
+      const meta = JSON.parse(Buffer.from(latestMeta.content.replace(/\s+/g, ''), 'base64').toString('utf8'));
+      if (meta?.file) {
+        return {
+          label: `Bản mới nhất (${String(meta.updated_at || '').slice(0, 19).replace('T', ' ')})`,
+          path: meta.file,
+          sha256: meta.sha256,
+          product_count: meta.product_count,
+          voucher_count: meta.voucher_count,
+          machine: meta.machine
+        };
+      }
+    }
     const snapshots = await this.listSnapshots();
-    if (!snapshots || snapshots.length === 0) {
+    return snapshots && snapshots.length > 0 ? snapshots[0] : null;
+  }
+
+  async restoreFromGitHub(repoFilePath, targetDbPath, localBackupDir) {
+    const dbBuf = await this.downloadVerifiedDbFromGitHub(repoFilePath);
+    return this.writeVerifiedDbToDisk(dbBuf, targetDbPath, localBackupDir);
+  }
+
+  async pullLatestFromGitHub(dbPath, localBackupDir) {
+    const latest = await this.resolveLatestSnapshotInfo();
+    if (!latest) {
       return { pulled: false, message: 'Chưa có bản sao lưu nào trên GitHub.' };
     }
-    const latest = snapshots[0];
     await this.restoreFromGitHub(latest.path, dbPath, localBackupDir);
     return { pulled: true, label: latest.label, path: latest.path };
   }
