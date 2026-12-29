@@ -94,6 +94,15 @@ function clearModalBackStack() {
   modalBackStack = [];
 }
 
+function toggleModalFullscreen(forceState = null) {
+  const box = document.getElementById('modalBox');
+  const btn = document.getElementById('modalFullscreenBtn');
+  if (!box) return;
+  const isFs = forceState !== null ? Boolean(forceState) : !box.classList.contains('fullscreen');
+  box.classList.toggle('fullscreen', isFs);
+  if (btn) btn.textContent = isFs ? '🗗 Thu gọn' : '⛶ Toàn màn hình';
+}
+
 function openModal(title, bodyHtml, footerHtml = '') {
   document.getElementById('modalTitle').textContent = title;
   document.getElementById('modalBody').innerHTML = bodyHtml;
@@ -478,6 +487,7 @@ function renderInventory(ws) {
             <button class="tile tile-green" onclick="openVoucherList('CM', 'Bảng kê Chuyển kho chuyển mã')">B.kê Chuyển kho chuyển mã</button>
             <button class="tile tile-green" onclick="openVoucherList('KK', 'Bảng kê Kiểm kê kho')">Bảng kê Kiểm kê kho</button>
             <button class="tile tile-green" onclick="openVoucherList('', 'Tất cả Chứng từ kho')">Tất cả Chứng từ kho</button>
+            <button class="tile tile-teal" style="background:#0f766e" onclick="openYearEndStockCheckModal()">📋 Kiểm tra kho thực tế cuối năm</button>
           </div>
         </div>
       </div>
@@ -507,6 +517,7 @@ function renderReportsHub(ws) {
         <button class="tile tile-green" onclick="openMinMaxReport('OVER')">Cảnh báo tồn vượt tối đa</button>
         <button class="tile tile-green" onclick="openMultiUnitReport()">Tồn kho nhiều đơn vị tính</button>
         <button class="tile tile-green" onclick="openLocationStockReport()">Tồn kho theo vị trí / kệ</button>
+        <button class="tile tile-teal" style="background:#0f766e" onclick="openYearEndStockCheckModal()">📋 Kiểm tra kho thực tế cuối năm (Thừa / Thiếu)</button>
       </div>
     </div>
   `;
@@ -587,8 +598,7 @@ function renderQuickSearchResults(q) {
 
 async function openStockCardFor(prodId) {
   await openStockCardModal();
-  const sel = document.getElementById('scProd');
-  if (sel) { sel.value = prodId; loadStockCardData(); }
+  pickStockCardProduct(prodId);
 }
 
 // ===== MODAL LẬP CHỨNG TỪ (GỌN GÀNG, Ô HÀNG HÓA TÌM NHANH AUTOCOMPLETE, TAB/ENTER MƯỢT, BÁNH RĂNG CÀI ĐẶT) =====
@@ -959,16 +969,55 @@ function pickVoucherRowProduct(idx, prodId, type, focusQty = false) {
   }
 }
 
+function onVoucherToProdInput(idx, val) {
+  draftItems[idx].to_search_text = val;
+  draftItems[idx].to_product_id = null;
+  const box = document.getElementById(`vLineToSuggest_${idx}`);
+  if (!box) return;
+  const q = val.trim();
+  const prods = state.master.products || [];
+  const hits = q ? searchProductsSmart(prods, q).slice(0, 10) : prods.slice(0, 10);
+  box.style.display = 'block';
+  box.innerHTML = hits.length
+    ? hits.map((p) => `<div class="v-prod-suggest-item" onmousedown="event.preventDefault();pickVoucherToProduct(${idx}, ${p.id})"><div><b style="color:#0369a1">${escHtml(p.code)}</b> — ${escHtml(p.name)}</div></div>`).join('')
+    : `<div style="padding:7px 10px;color:#b45309;font-size:12px">Không tìm thấy "${escHtml(q)}"</div>`;
+}
+
+function pickVoucherToProduct(idx, prodId) {
+  const p = (state.master.products || []).find((x) => Number(x.id) === Number(prodId));
+  if (!p) return;
+  draftItems[idx].to_product_id = Number(p.id);
+  draftItems[idx].to_search_text = `${p.code} - ${p.name}`;
+  const inp = document.getElementById(`vLineToProd_${idx}`);
+  if (inp) inp.value = draftItems[idx].to_search_text;
+  const box = document.getElementById(`vLineToSuggest_${idx}`);
+  if (box) box.style.display = 'none';
+}
+
+function onKKActualLiveInput(idx, val, bookStock) {
+  const actual = Number(val || 0);
+  const rate = Number(draftItems[idx].conversion_rate || 1);
+  draftItems[idx].actual_qty = actual;
+  draftItems[idx].qty_input = rate > 0 ? Number(((actual - bookStock) / rate).toFixed(4)) : (actual - bookStock);
+  const diffVal = Number((actual - bookStock).toFixed(4));
+  const diffEl = document.getElementById(`vLineDiff_${idx}`);
+  if (diffEl) {
+    diffEl.innerHTML = `<b style="color:${diffVal < 0 ? '#dc2626' : (diffVal > 0 ? '#16a34a' : '#64748b')}">${diffVal > 0 ? '+' : ''}${fmtNum(diffVal)}</b>`;
+  }
+  updateVoucherSummary('KK');
+}
+
 function renderVoucherLines(type) {
   const tbody = document.getElementById('vLinesBody');
-  const prodOpts = (sel) => `<option value="">-- Chọn mã mới --</option>` + state.master.products.map((p) => `<option value="${p.id}" ${p.id == sel ? 'selected' : ''}>${escHtml(p.code)} - ${escHtml(p.name)}</option>`).join('');
   const locOpts = (sel) => `<option value="">--</option>` + state.master.locations.map((l) => `<option value="${l.id}" ${l.id == sel ? 'selected' : ''}>${escHtml(l.code)}</option>`).join('');
   const showStockHint = type === 'PX' || type === 'CK' || type === 'CM';
   const showLoc = getVoucherShowLoc();
 
   tbody.innerHTML = draftItems.map((it, idx) => {
     const p = it.product_id ? state.master.products.find((x) => Number(x.id) === Number(it.product_id)) : null;
+    const toP = it.to_product_id ? state.master.products.find((x) => Number(x.id) === Number(it.to_product_id)) : null;
     const displayVal = p ? `${p.code} - ${p.name}` : (it.search_text || '');
+    const toDisplayVal = toP ? `${toP.code} - ${toP.name}` : (it.to_search_text || '');
     const convs = p ? state.master.conversions.filter((c) => c.product_id == p.id) : [];
     const unitOpts = p
       ? [
@@ -992,8 +1041,17 @@ function renderVoucherLines(type) {
         ${(showStockHint && p) ? `<div style="font-size:11px;margin-top:2px;color:${Number(p.current_stock) <= 0 ? '#dc2626' : '#0f766e'}">Tồn: <b>${fmtNum(p.current_stock)} ${escHtml(p.base_unit_name || '')}</b></div>` : ''}
       </td>
       ${type === 'CM' ? `
-        <td><select onchange="draftItems[${idx}].to_product_id=Number(this.value)" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')">${prodOpts(it.to_product_id)}</select></td>
-        <td><input type="number" step="any" style="width:72px" value="${it.to_qty_base}" onfocus="this.select()" onchange="draftItems[${idx}].to_qty_base=Number(this.value)" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" /></td>
+        <td>
+          <div class="v-prod-combo">
+            <input type="text" class="v-prod-input" id="vLineToProd_${idx}" autocomplete="off"
+                   value="${escHtml(toDisplayVal)}" placeholder="Gõ mã đích..."
+                   oninput="onVoucherToProdInput(${idx}, this.value)"
+                   onfocus="onVoucherToProdInput(${idx}, this.value)"
+                   onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" />
+            <div id="vLineToSuggest_${idx}" class="v-prod-suggest" style="display:none"></div>
+          </div>
+        </td>
+        <td><input type="number" step="any" style="width:72px;text-align:right" value="${it.to_qty_base}" onfocus="this.select()" onchange="draftItems[${idx}].to_qty_base=Number(this.value)" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" /></td>
       ` : ''}
       <td><select id="vLineUnit_${idx}" onchange="onLineUnitChange(${idx}, this.value, '${type}')" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" ${!p ? 'disabled' : ''}>${unitOpts}</select></td>
       ${type === 'KK' ? (() => {
@@ -1002,8 +1060,8 @@ function renderVoucherLines(type) {
         const diffVal = Number((actualVal - bookStock).toFixed(4));
         return `
           <td class="num" style="color:#475569">${fmtNum(bookStock)}</td>
-          <td><input id="vLineQty_${idx}" type="number" step="any" style="width:80px" value="${actualVal}" onfocus="this.select()" onchange="onKKActualChange(${idx}, this.value, ${bookStock})" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" /></td>
-          <td class="num"><b style="color:${diffVal < 0 ? '#dc2626' : (diffVal > 0 ? '#16a34a' : '#64748b')}">${diffVal > 0 ? '+' : ''}${fmtNum(diffVal)}</b></td>
+          <td><input id="vLineQty_${idx}" type="number" step="any" style="width:80px;text-align:right" value="${actualVal}" onfocus="this.select()" oninput="onKKActualLiveInput(${idx}, this.value, ${bookStock})" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" /></td>
+          <td class="num" id="vLineDiff_${idx}"><b style="color:${diffVal < 0 ? '#dc2626' : (diffVal > 0 ? '#16a34a' : '#64748b')}">${diffVal > 0 ? '+' : ''}${fmtNum(diffVal)}</b></td>
         `;
       })() : `<td><input id="vLineQty_${idx}" type="number" step="any" style="width:78px;text-align:right" value="${it.qty_input}" onfocus="this.select()" oninput="onLineQtyInput(${idx}, this.value, '${type}')" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" /></td>`}
       <td><input id="vLinePrice_${idx}" type="number" step="any" style="width:102px;text-align:right" value="${it.unit_price}" onfocus="this.select()" oninput="onLinePriceInput(${idx}, this.value, '${type}')" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" /></td>
@@ -1400,7 +1458,7 @@ async function openVoucherTemplatesBox(filterType = 'ALL') {
         <button class="btn ${filterType === 'PX' ? 'btn-primary' : 'btn-secondary'}" style="padding:4px 10px;font-size:12px" onclick="openVoucherTemplatesBox('PX')">Mẫu Xuất kho</button>
         <button class="btn ${filterType === 'PN' ? 'btn-primary' : 'btn-secondary'}" style="padding:4px 10px;font-size:12px" onclick="openVoucherTemplatesBox('PN')">Mẫu Nhập kho</button>
       </div>
-      <span style="font-size:12px;color:#475569">💡 Mẹo: Muốn lắp 5 đồng hồ → nhập <b>Số bộ = 5</b> rồi bấm <b>📤 Xuất kho</b>!</span>
+      <span style="font-size:12px;color:#475569">Chọn mẫu để nạp nhanh vào phiếu</span>
     </div>
     <div style="max-height:420px;overflow-y:auto">
       ${cardsHtml || `
@@ -1592,7 +1650,7 @@ async function openPrintPreviewModal(voucherId) {
       <button class="btn btn-secondary" onclick="updatePrintPreview()" title="Đặt lại nội dung gốc của phiếu">🔄 Khôi phục gốc</button>
       <button class="btn btn-primary" onclick="executePrintNow()">🖨️ In ngay</button>
     </div>
-    <div class="print-edit-hint">💡 <b>Mẹo:</b> Bấm chuột trực tiếp vào bất kỳ dòng chữ nào trên tờ phiếu bên dưới (Tên công ty, Địa chỉ, SĐT, Đối tượng, Tên hàng, Số lượng, Đơn giá, Ghi chú, Người ký...) để sửa nội dung trước khi bấm <b>In ngay</b>.</div>
+    <div class="print-edit-hint" style="padding:5px 10px;font-size:12px">Bấm trực tiếp vào nội dung trên phiếu để chỉnh sửa trước khi in.</div>
     <div id="printPreviewBox" class="print-preview-frame editable-mode" contenteditable="true" spellcheck="false"></div>
   `, `
     ${!isAdminReadOnly() ? `<button class="btn btn-primary" style="background:#d97706" onclick="editVoucherUI(${voucherId})">⬅️ Quay lại sửa phiếu (Vật tư / SL / Giá)</button>` : ''}
@@ -1761,40 +1819,584 @@ function printCurrentTable(title, wrapId) {
   window.api.printCurrent();
 }
 
+function onStockCardProdInput(val) {
+  const box = document.getElementById('scProdSuggest');
+  if (!box) return;
+  const q = String(val || '').trim();
+  const prods = state.master.products || [];
+  const hits = q ? searchProductsSmart(prods, q).slice(0, 12) : prods.slice(0, 12);
+  box.style.display = 'block';
+  box.innerHTML = hits.length
+    ? hits.map((p) => `<div class="v-prod-suggest-item" onmousedown="event.preventDefault();pickStockCardProduct(${p.id})"><div><b style="color:#0369a1">${escHtml(p.code)}</b> — ${escHtml(p.name)}</div><div style="font-size:11.5px;color:#64748b">Tồn: ${fmtNum(p.current_stock)}</div></div>`).join('')
+    : `<div style="padding:7px 10px;color:#b45309;font-size:12px">Không tìm thấy "${escHtml(q)}"</div>`;
+}
+
+function pickStockCardProduct(prodId) {
+  const p = (state.master.products || []).find((x) => Number(x.id) === Number(prodId));
+  if (!p) return;
+  const hid = document.getElementById('scProd');
+  const inp = document.getElementById('scProdInput');
+  const box = document.getElementById('scProdSuggest');
+  if (hid) hid.value = p.id;
+  if (inp) inp.value = `${p.code} - ${p.name}`;
+  if (box) box.style.display = 'none';
+  loadStockCardData();
+}
+
+let cachedBatchStockCards = [];
+let selectedStockCardIds = new Set();
+
 async function openStockCardModal() {
-  const prodOpts = state.master.products.map((p) => `<option value="${p.id}">${p.code} - ${p.name}</option>`).join('');
+  cachedBatchStockCards = [];
+  selectedStockCardIds = new Set();
   openModal('Báo cáo Thẻ kho / Sổ chi tiết hàng hóa', `
-    <div class="filter-bar">
-      <div class="form-group"><label>Hàng hóa</label><select id="scProd">${prodOpts}</select></div>
+    <div class="filter-bar" style="align-items:flex-end;gap:8px;flex-wrap:wrap">
+      <div class="form-group" style="flex:1;min-width:230px">
+        <label>Hàng hóa (Xem lẻ 1 thẻ)</label>
+        <div class="v-prod-combo">
+          <input type="hidden" id="scProd" value="" />
+          <input type="text" id="scProdInput" class="v-prod-input" autocomplete="off" placeholder="Gõ tên hoặc mã vật tư..." oninput="onStockCardProdInput(this.value)" onfocus="onStockCardProdInput(this.value)" />
+          <div id="scProdSuggest" class="v-prod-suggest" style="display:none"></div>
+        </div>
+      </div>
       <div class="form-group"><label>Từ ngày</label><input type="date" id="scFrom" value="${firstDayOfMonthISO()}" /></div>
       <div class="form-group"><label>Đến ngày</label><input type="date" id="scTo" value="${todayISO()}" /></div>
-      <button class="btn btn-primary" onclick="loadStockCardData()">Xem Thẻ kho</button>
-      <button class="btn btn-secondary" onclick="printCurrentTable('THẺ KHO CHI TIẾT VẬT TƯ', 'scTableWrap')">🖨️ In Thẻ kho</button>
+      <button type="button" class="btn btn-primary" onclick="loadStockCardData()">Xem 1 thẻ</button>
+      <button type="button" class="btn btn-success" style="background:#0f766e;border-color:#0f766e" onclick="loadAllStockCards()">📋 Xem tất cả thẻ</button>
+      <button type="button" class="btn btn-secondary" onclick="printCurrentTable('THẺ KHO CHI TIẾT VẬT TƯ', 'scTableWrap')">🖨️ In thẻ đang xem</button>
     </div>
-    <div id="scTableWrap"></div>
-  `, `<button class="btn btn-secondary" onclick="closeModal()">Đóng</button>`);
-  if (state.master.products.length) loadStockCardData();
+    <div id="scBatchToolbar" class="hidden" style="margin:6px 0 8px;padding:7px 10px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <input id="scBatchSearch" style="width:220px;padding:4px 8px;font-size:12.5px" placeholder="Lọc nhanh mã / tên thẻ..." oninput="renderAllStockCardsUI()" />
+        <label style="display:flex;align-items:center;gap:5px;font-size:12.5px;cursor:pointer;margin:0">
+          <input type="checkbox" id="scOnlyActiveCb" checked onchange="loadAllStockCards()" />
+          Chỉ hiện vật tư có tồn / phát sinh
+        </label>
+        <button type="button" class="btn-compact" onclick="toggleSelectAllStockCards(true)">☑️ Chọn tất cả</button>
+        <button type="button" class="btn-compact" onclick="toggleSelectAllStockCards(false)">☐ Bỏ chọn</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <span id="scSelectedCount" style="font-size:12.5px;font-weight:700;color:#0369a1">Đã chọn: 0 thẻ</span>
+        <button type="button" class="btn btn-primary" style="padding:5px 12px;font-size:12.5px" onclick="printSelectedStockCards()">🖨️ In các thẻ đã chọn</button>
+      </div>
+    </div>
+    <div id="scTableWrap" style="color:#64748b;font-size:13px;padding:12px 4px">Gõ tên vật tư để xem 1 thẻ kho, hoặc bấm <b>📋 Xem tất cả thẻ</b> để xem và chọn in nhiều thẻ cùng lúc.</div>
+  `, `<button type="button" class="btn btn-secondary" onclick="closeModal()">Đóng</button>`);
+  setTimeout(() => document.getElementById('scProdInput')?.focus(), 40);
 }
 
 async function loadStockCardData() {
+  const pid = Number(document.getElementById('scProd')?.value || 0);
+  if (!pid) return showToast('Vui lòng gõ và chọn 1 vật tư cần xem thẻ kho!');
+  document.getElementById('scBatchToolbar')?.classList.add('hidden');
   const data = await callApi(window.api.reportStockCard({
-    product_id: Number(document.getElementById('scProd').value),
+    product_id: pid,
     from_date: document.getElementById('scFrom').value,
     to_date: document.getElementById('scTo').value,
     warehouse_id: state.activeWarehouseId || null
   }));
+  const prodName = document.getElementById('scProdInput')?.value || '';
   document.getElementById('scTableWrap').innerHTML = `
-    <div style="margin-bottom:8px"><b>Tồn đầu kỳ:</b> ${fmtNum(data.opening.open_qty)} | <b>Tồn cuối kỳ:</b> ${fmtNum(data.closing.close_qty)}</div>
+    <div style="margin-bottom:8px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px">
+      <div><b>Vật tư:</b> ${escHtml(prodName)}</div>
+      <div><b>Tồn đầu kỳ:</b> ${fmtNum(data.opening.open_qty)} &nbsp;|&nbsp; <b>Tồn cuối kỳ:</b> <span style="color:#0369a1">${fmtNum(data.closing.close_qty)}</span></div>
+    </div>
     <table class="data-table doc-table">
       <thead><tr><th>Ngày</th><th>Số phiếu</th><th>Loại</th><th>Kho</th><th>Diễn giải</th><th class="num">Nhập</th><th class="num">Xuất</th><th class="num">Tồn lũy kế</th></tr></thead>
       <tbody>
-        ${data.movements.map((m) => `<tr><td>${m.voucher_date}</td><td>${m.voucher_no}</td><td>${m.voucher_type}</td><td>${m.warehouse_name}</td><td>${m.note || ''}</td><td class="num">${fmtNum(m.qty_in)}</td><td class="num">${fmtNum(m.qty_out)}</td><td class="num"><b>${fmtNum(m.balance_qty)}</b></td></tr>`).join('') || '<tr><td colspan="8" style="text-align:center">Không có phát sinh trong kỳ.</td></tr>'}
+        ${data.movements.map((m) => `<tr><td>${m.voucher_date}</td><td>${escHtml(m.voucher_no)}</td><td>${escHtml(m.voucher_type)}</td><td>${escHtml(m.warehouse_name)}</td><td>${escHtml(m.note || '')}</td><td class="num">${fmtNum(m.qty_in)}</td><td class="num">${fmtNum(m.qty_out)}</td><td class="num"><b>${fmtNum(m.balance_qty)}</b></td></tr>`).join('') || '<tr><td colspan="8" style="text-align:center;color:#64748b">Không có phát sinh trong kỳ.</td></tr>'}
       </tbody>
     </table>
   `;
 }
 
-let lastLowStockItems = [];
+async function loadAllStockCards() {
+  const from_date = document.getElementById('scFrom').value;
+  const to_date = document.getElementById('scTo').value;
+  const onlyWithActivity = document.getElementById('scOnlyActiveCb')?.checked !== false;
+  showToast('📋 Đang tải tất cả thẻ kho...');
+  const cards = await callApi(window.api.reportStockCardsBatch({
+    from_date,
+    to_date,
+    warehouse_id: state.activeWarehouseId || null,
+    onlyWithActivity
+  }));
+  cachedBatchStockCards = cards || [];
+  selectedStockCardIds = new Set(cachedBatchStockCards.map((c) => Number(c.product.id)));
+  document.getElementById('scBatchToolbar')?.classList.remove('hidden');
+  renderAllStockCardsUI();
+}
+
+function getFilteredBatchStockCards() {
+  const q = normalizeSearchVN(document.getElementById('scBatchSearch')?.value || '');
+  if (!q) return cachedBatchStockCards;
+  return cachedBatchStockCards.filter((c) => {
+    const hay = normalizeSearchVN(`${c.product.code} ${c.product.name} ${c.product.group_name || ''}`);
+    return hay.includes(q);
+  });
+}
+
+function updateStockCardSelectedCounter() {
+  const el = document.getElementById('scSelectedCount');
+  if (el) el.textContent = `Đã chọn: ${selectedStockCardIds.size} / ${cachedBatchStockCards.length} thẻ`;
+}
+
+function toggleStockCardCheck(prodId, checked) {
+  const id = Number(prodId);
+  if (checked) selectedStockCardIds.add(id);
+  else selectedStockCardIds.delete(id);
+  updateStockCardSelectedCounter();
+}
+
+function toggleSelectAllStockCards(selectAll) {
+  const visible = getFilteredBatchStockCards();
+  visible.forEach((c) => {
+    if (selectAll) selectedStockCardIds.add(Number(c.product.id));
+    else selectedStockCardIds.delete(Number(c.product.id));
+  });
+  renderAllStockCardsUI();
+}
+
+function renderAllStockCardsUI() {
+  const wrap = document.getElementById('scTableWrap');
+  if (!wrap) return;
+  const list = getFilteredBatchStockCards();
+  updateStockCardSelectedCounter();
+  if (!list.length) {
+    wrap.innerHTML = `<div style="text-align:center;color:#64748b;padding:24px">Không có thẻ kho nào phù hợp.</div>`;
+    return;
+  }
+  wrap.innerHTML = list.map((c) => {
+    const pid = Number(c.product.id);
+    const checked = selectedStockCardIds.has(pid) ? 'checked' : '';
+    const rowsHtml = c.movements.length
+      ? c.movements.map((m) => `<tr><td>${m.voucher_date}</td><td>${escHtml(m.voucher_no)}</td><td>${escHtml(m.voucher_type)}</td><td>${escHtml(m.warehouse_name)}</td><td>${escHtml(m.note || '')}</td><td class="num">${fmtNum(m.qty_in)}</td><td class="num">${fmtNum(m.qty_out)}</td><td class="num"><b>${fmtNum(m.balance_qty)}</b></td></tr>`).join('')
+      : `<tr><td colspan="8" style="text-align:center;color:#64748b;font-size:12px">Không có phát sinh trong kỳ (Tồn giữ nguyên: ${fmtNum(c.closing.close_qty)})</td></tr>`;
+    return `
+      <div class="sc-card-box">
+        <div class="sc-card-head">
+          <label>
+            <input type="checkbox" ${checked} onchange="toggleStockCardCheck(${pid}, this.checked)" />
+            <span style="color:#0369a1">${escHtml(c.product.code)}</span> — ${escHtml(c.product.name)} <span style="font-weight:500;color:#64748b">(${escHtml(c.product.unit_name || '')})</span>
+          </label>
+          <div style="font-size:12.5px">
+            Đầu kỳ: <b>${fmtNum(c.opening.open_qty)}</b> &nbsp;|&nbsp; Cuối kỳ: <b style="color:${c.closing.close_qty < 0 ? '#dc2626' : '#0f766e'}">${fmtNum(c.closing.close_qty)}</b>
+          </div>
+        </div>
+        <table class="data-table v-table-compact" style="margin:0;border:none">
+          <thead><tr><th>Ngày</th><th>Số phiếu</th><th>Loại</th><th>Kho</th><th>Diễn giải</th><th class="num">Nhập</th><th class="num">Xuất</th><th class="num">Tồn lũy kế</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+  }).join('');
+}
+
+function printSelectedStockCards() {
+  const chosen = cachedBatchStockCards.filter((c) => selectedStockCardIds.has(Number(c.product.id)));
+  if (!chosen.length) {
+    return appAlert('Vui lòng tick chọn ít nhất 1 thẻ kho để in!');
+  }
+  const fromD = document.getElementById('scFrom')?.value || '';
+  const toD = document.getElementById('scTo')?.value || '';
+  const compName = escHtml(state.company?.name || 'CÔNG TY CP CẤP NƯỚC KIẾN TƯỜNG');
+  const compAddr = escHtml(state.company?.address || '');
+  const htmlBlocks = chosen.map((c, idx) => {
+    const rowsHtml = c.movements.length
+      ? c.movements.map((m) => `<tr><td>${m.voucher_date}</td><td>${escHtml(m.voucher_no)}</td><td>${escHtml(m.voucher_type)}</td><td>${escHtml(m.note || '')}</td><td class="num">${fmtNum(m.qty_in)}</td><td class="num">${fmtNum(m.qty_out)}</td><td class="num"><b>${fmtNum(m.balance_qty)}</b></td></tr>`).join('')
+      : `<tr><td colspan="7" style="text-align:center;color:#64748b">Không có phát sinh trong kỳ.</td></tr>`;
+    return `
+      <div style="page-break-inside:avoid;margin-bottom:22px;padding-bottom:12px;border-bottom:1px dashed #94a3b8">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:6px">
+          <div>
+            <div style="font-weight:700;font-size:12px">${compName}</div>
+            <div style="font-size:11px;color:#475569">${compAddr}</div>
+          </div>
+          <div style="text-align:right;font-size:11px;color:#475569">Thẻ ${idx + 1}/${chosen.length} | Kỳ: ${fromD} → ${toD}</div>
+        </div>
+        <div style="text-align:center;font-weight:800;font-size:15px;margin:4px 0">THẺ KHO CHI TIẾT VẬT TƯ</div>
+        <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;background:#f8fafc;padding:5px 8px;border:1px solid #cbd5e1">
+          <div><b>Mã:</b> ${escHtml(c.product.code)} &nbsp;|&nbsp; <b>Tên:</b> ${escHtml(c.product.name)} &nbsp;|&nbsp; <b>ĐVT:</b> ${escHtml(c.product.unit_name || '')}</div>
+          <div><b>Tồn đầu:</b> ${fmtNum(c.opening.open_qty)} &nbsp;|&nbsp; <b>Tồn cuối:</b> ${fmtNum(c.closing.close_qty)}</div>
+        </div>
+        <table class="data-table doc-table" style="font-size:12px">
+          <thead><tr><th>Ngày</th><th>Số phiếu</th><th>Loại</th><th>Diễn giải</th><th class="num">Nhập</th><th class="num">Xuất</th><th class="num">Tồn lũy kế</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+  }).join('');
+
+  document.getElementById('printArea').innerHTML = htmlBlocks;
+  window.api.printCurrent();
+}
+
+// ===== KIỂM TRA KHO THỰC TẾ CUỐI NĂM (TỰ TÍNH THỪA XANH / THIẾU ĐỎ) =====
+let yearEndAuditRows = [];
+let yearEndAuditFilter = 'ALL';
+
+async function openYearEndStockCheckModal() {
+  yearEndAuditFilter = 'ALL';
+  const whOpts = `<option value="">-- Tất cả kho --</option>` + (state.master?.warehouses || []).map((w) => `<option value="${w.id}" ${w.id == state.activeWarehouseId ? 'selected' : ''}>${escHtml(w.code)} - ${escHtml(w.name)}</option>`).join('');
+  const year = new Date().getFullYear();
+
+  openModal(`📋 Kiểm tra kho thực tế cuối năm ${year} (Đối chiếu Thừa / Thiếu)`, `
+    <div class="filter-bar" style="align-items:flex-end;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+      <div class="form-group" style="min-width:210px">
+        <label>Kho kiểm tra</label>
+        <select id="yeWh" onchange="loadYearEndAuditData()">${whOpts}</select>
+      </div>
+      <div class="form-group">
+        <label>Ngày kiểm kê</label>
+        <input type="date" id="yeDate" value="${todayISO()}" />
+      </div>
+      <div class="form-group" style="flex:1;min-width:200px">
+        <label>Tìm nhanh mã / tên vật tư</label>
+        <input id="yeSearch" placeholder="Gõ mã hoặc tên vật tư..." oninput="renderYearEndAuditTable()" />
+      </div>
+      <button type="button" class="btn btn-success" style="background:#0f766e;border-color:#0f766e" onclick="exportYearEndAuditExcel()">📥 Xuất Excel</button>
+      <button type="button" class="btn btn-secondary" onclick="printYearEndAuditSheet()">🖨️ In Biên bản</button>
+      ${!isAdminReadOnly() ? `<button type="button" class="btn btn-primary" onclick="createKKVoucherFromYearEndAudit()">✅ Lập phiếu điều chỉnh</button>` : ''}
+    </div>
+
+    <div id="yeKpiBar" class="audit-kpi-row"></div>
+
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+      <button type="button" class="btn-compact" id="yeFilt_ALL" onclick="setYearEndFilter('ALL')">Tất cả</button>
+      <button type="button" class="btn-compact" id="yeFilt_STOCK" onclick="setYearEndFilter('STOCK')">Có tồn sổ &gt; 0</button>
+      <button type="button" class="btn-compact" style="color:#dc2626;border-color:#fca5a5;background:#fef2f2" id="yeFilt_SHORT" onclick="setYearEndFilter('SHORT')">🔴 Chỉ xem Thiếu</button>
+      <button type="button" class="btn-compact" style="color:#16a34a;border-color:#86efac;background:#f0fdf4" id="yeFilt_SURPLUS" onclick="setYearEndFilter('SURPLUS')">🟢 Chỉ xem Thừa</button>
+      <button type="button" class="btn-compact" id="yeFilt_MATCH" onclick="setYearEndFilter('MATCH')">✅ Khớp sổ</button>
+      <button type="button" class="btn-compact" id="yeFilt_EMPTY" onclick="setYearEndFilter('EMPTY')">Chưa nhập thực tế</button>
+      <button type="button" class="btn-compact" style="margin-left:auto" onclick="fillAllYearEndMatchBook()" title="Điền nhanh SL Thực tế = Tồn sổ sách cho các dòng chưa nhập">⚡ Điền nhanh khớp sổ</button>
+    </div>
+
+    <div id="yeTableWrap"></div>
+  `, `<button type="button" class="btn btn-secondary" onclick="closeModal()">Đóng</button>`);
+
+  await loadYearEndAuditData();
+}
+
+async function loadYearEndAuditData() {
+  const whId = document.getElementById('yeWh')?.value || null;
+  const fresh = await callApi(window.api.getMasterData(whId));
+  const prods = fresh?.products || [];
+  yearEndAuditRows = prods.map((p) => ({
+    product_id: Number(p.id),
+    code: p.code || '',
+    name: p.name || '',
+    unit_id: p.base_unit_id,
+    unit_name: p.base_unit_name || '',
+    book_qty: Number(p.current_stock || 0),
+    unit_price: Number(p.default_import_price || 0),
+    actual_str: '' // Để trống cho người dùng nhập số đếm thực tế
+  }));
+  renderYearEndAuditTable();
+}
+
+function setYearEndFilter(f) {
+  yearEndAuditFilter = f;
+  renderYearEndAuditTable();
+}
+
+function fillAllYearEndMatchBook() {
+  yearEndAuditRows.forEach((r) => {
+    if (r.actual_str === '') r.actual_str = String(r.book_qty);
+  });
+  renderYearEndAuditTable();
+  showToast('⚡ Đã điền nhanh SL thực tế bằng tồn sổ sách cho các dòng chưa nhập!');
+}
+
+function getYearEndRowStatus(r) {
+  if (r.actual_str === '' || r.actual_str === null || r.actual_str === undefined) {
+    return { status: 'EMPTY', diff: 0, diffAmt: 0 };
+  }
+  const actual = Number(r.actual_str);
+  if (!Number.isFinite(actual)) return { status: 'EMPTY', diff: 0, diffAmt: 0 };
+  const diff = Number((actual - r.book_qty).toFixed(4));
+  const diffAmt = diff * r.unit_price;
+  if (diff < -1e-9) return { status: 'SHORT', diff, diffAmt };
+  if (diff > 1e-9) return { status: 'SURPLUS', diff, diffAmt };
+  return { status: 'MATCH', diff: 0, diffAmt: 0 };
+}
+
+function updateYearEndKpiBar() {
+  const bar = document.getElementById('yeKpiBar');
+  if (!bar) return;
+  let checkedCount = 0;
+  let matchCount = 0;
+  let shortCount = 0;
+  let shortAmt = 0;
+  let surplusCount = 0;
+  let surplusAmt = 0;
+
+  for (const r of yearEndAuditRows) {
+    const st = getYearEndRowStatus(r);
+    if (st.status === 'EMPTY') continue;
+    checkedCount++;
+    if (st.status === 'MATCH') matchCount++;
+    else if (st.status === 'SHORT') { shortCount++; shortAmt += Math.abs(st.diffAmt); }
+    else if (st.status === 'SURPLUS') { surplusCount++; surplusAmt += st.diffAmt; }
+  }
+  const netAmt = surplusAmt - shortAmt;
+  const canCost = state.user?.can_view_cost;
+
+  bar.innerHTML = `
+    <div class="audit-kpi">
+      <div class="audit-kpi-lbl">Đã nhập kiểm kê</div>
+      <div class="audit-kpi-val">${checkedCount} / ${yearEndAuditRows.length} mã</div>
+    </div>
+    <div class="audit-kpi">
+      <div class="audit-kpi-lbl">✅ Khớp sổ sách</div>
+      <div class="audit-kpi-val">${matchCount} mã</div>
+    </div>
+    <div class="audit-kpi short">
+      <div class="audit-kpi-lbl">🔴 Thiếu hụt (Báo đỏ)</div>
+      <div class="audit-kpi-val">${shortCount} mã ${canCost ? `<span style="font-size:12px;font-weight:700">(-${fmtMoney(shortAmt)} đ)</span>` : ''}</div>
+    </div>
+    <div class="audit-kpi surplus">
+      <div class="audit-kpi-lbl">🟢 Dư thừa (Báo xanh)</div>
+      <div class="audit-kpi-val">${surplusCount} mã ${canCost ? `<span style="font-size:12px;font-weight:700">(+${fmtMoney(surplusAmt)} đ)</span>` : ''}</div>
+    </div>
+    <div class="audit-kpi ${netAmt < 0 ? 'short' : (netAmt > 0 ? 'surplus' : '')}">
+      <div class="audit-kpi-lbl">Chênh lệch giá trị ròng</div>
+      <div class="audit-kpi-val">${canCost ? `${netAmt > 0 ? '+' : ''}${fmtMoney(netAmt)} đ` : '***'}</div>
+    </div>
+  `;
+}
+
+function onYearEndActualInput(prodId, val) {
+  const row = yearEndAuditRows.find((r) => r.product_id === Number(prodId));
+  if (!row) return;
+  row.actual_str = String(val).trim();
+  const st = getYearEndRowStatus(row);
+  const tr = document.getElementById(`yeRow_${prodId}`);
+  const diffCell = document.getElementById(`yeDiff_${prodId}`);
+  const badgeCell = document.getElementById(`yeBadge_${prodId}`);
+  const amtCell = document.getElementById(`yeAmt_${prodId}`);
+
+  if (tr) {
+    tr.classList.remove('audit-row-short', 'audit-row-surplus');
+    if (st.status === 'SHORT') tr.classList.add('audit-row-short');
+    else if (st.status === 'SURPLUS') tr.classList.add('audit-row-surplus');
+  }
+  if (diffCell) {
+    if (st.status === 'EMPTY') diffCell.innerHTML = `<span style="color:#94a3b8">--</span>`;
+    else if (st.status === 'SHORT') diffCell.innerHTML = `<b style="color:#dc2626">${fmtNum(st.diff)}</b>`;
+    else if (st.status === 'SURPLUS') diffCell.innerHTML = `<b style="color:#16a34a">+${fmtNum(st.diff)}</b>`;
+    else diffCell.innerHTML = `<span style="color:#475569">0</span>`;
+  }
+  if (badgeCell) {
+    if (st.status === 'EMPTY') badgeCell.innerHTML = `<span style="color:#94a3b8;font-size:11.5px">Chưa nhập</span>`;
+    else if (st.status === 'SHORT') badgeCell.innerHTML = `<span class="audit-badge-short">🔴 Thiếu</span>`;
+    else if (st.status === 'SURPLUS') badgeCell.innerHTML = `<span class="audit-badge-surplus">🟢 Thừa</span>`;
+    else badgeCell.innerHTML = `<span class="audit-badge-match">✅ Khớp</span>`;
+  }
+  if (amtCell) {
+    const canCost = state.user?.can_view_cost;
+    if (!canCost) amtCell.textContent = '***';
+    else if (st.status === 'EMPTY' || st.status === 'MATCH') amtCell.innerHTML = `<span style="color:#94a3b8">0</span>`;
+    else amtCell.innerHTML = `<b style="color:${st.status === 'SHORT' ? '#dc2626' : '#16a34a'}">${st.diffAmt > 0 ? '+' : ''}${fmtMoney(st.diffAmt)}</b>`;
+  }
+  updateYearEndKpiBar();
+}
+
+function onYearEndInputKeyDown(e, visibleIdx) {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    const nextInp = document.querySelector(`[data-ye-idx="${visibleIdx + 1}"]`);
+    if (nextInp) {
+      nextInp.focus();
+      nextInp.select();
+    }
+  }
+}
+
+function renderYearEndAuditTable() {
+  updateYearEndKpiBar();
+  const q = normalizeSearchVN(document.getElementById('yeSearch')?.value || '');
+  const canCost = state.user?.can_view_cost;
+
+  const filtered = yearEndAuditRows.filter((r) => {
+    if (q && !normalizeSearchVN(`${r.code} ${r.name}`).includes(q)) return false;
+    const st = getYearEndRowStatus(r);
+    if (yearEndAuditFilter === 'STOCK') return Math.abs(r.book_qty) > 1e-9;
+    if (yearEndAuditFilter === 'SHORT') return st.status === 'SHORT';
+    if (yearEndAuditFilter === 'SURPLUS') return st.status === 'SURPLUS';
+    if (yearEndAuditFilter === 'MATCH') return st.status === 'MATCH';
+    if (yearEndAuditFilter === 'EMPTY') return st.status === 'EMPTY';
+    return true;
+  });
+
+  const wrap = document.getElementById('yeTableWrap');
+  if (!wrap) return;
+  wrap.innerHTML = `
+    <table class="data-table v-table-compact">
+      <thead>
+        <tr>
+          <th style="width:44px;text-align:center">STT</th>
+          <th style="width:125px">Mã vật tư</th>
+          <th>Tên hàng hóa / Vật tư</th>
+          <th style="width:68px;text-align:center">ĐVT</th>
+          <th class="num" style="width:95px">Tồn sổ sách</th>
+          <th class="num" style="width:115px">SL Thực tế</th>
+          <th class="num" style="width:95px">Chênh lệch</th>
+          <th style="width:95px;text-align:center">Kết quả</th>
+          ${canCost ? '<th class="num" style="width:125px">Giá trị chênh lệch</th>' : ''}
+        </tr>
+      </thead>
+      <tbody>
+        ${filtered.map((r, i) => {
+          const st = getYearEndRowStatus(r);
+          const rowCls = st.status === 'SHORT' ? 'audit-row-short' : (st.status === 'SURPLUS' ? 'audit-row-surplus' : '');
+          const diffHtml = st.status === 'EMPTY'
+            ? `<span style="color:#94a3b8">--</span>`
+            : (st.status === 'SHORT'
+              ? `<b style="color:#dc2626">${fmtNum(st.diff)}</b>`
+              : (st.status === 'SURPLUS' ? `<b style="color:#16a34a">+${fmtNum(st.diff)}</b>` : `<span style="color:#475569">0</span>`));
+          const badgeHtml = st.status === 'EMPTY'
+            ? `<span style="color:#94a3b8;font-size:11.5px">Chưa nhập</span>`
+            : (st.status === 'SHORT'
+              ? `<span class="audit-badge-short">🔴 Thiếu</span>`
+              : (st.status === 'SURPLUS' ? `<span class="audit-badge-surplus">🟢 Thừa</span>` : `<span class="audit-badge-match">✅ Khớp</span>`));
+          const amtHtml = !canCost ? '***' : (st.status === 'EMPTY' || st.status === 'MATCH'
+            ? `<span style="color:#94a3b8">0</span>`
+            : `<b style="color:${st.status === 'SHORT' ? '#dc2626' : '#16a34a'}">${st.diffAmt > 0 ? '+' : ''}${fmtMoney(st.diffAmt)}</b>`);
+          return `
+            <tr id="yeRow_${r.product_id}" class="${rowCls}">
+              <td style="text-align:center;color:#64748b">${i + 1}</td>
+              <td><b>${escHtml(r.code)}</b></td>
+              <td>${escHtml(r.name)}</td>
+              <td style="text-align:center">${escHtml(r.unit_name)}</td>
+              <td class="num"><b>${fmtNum(r.book_qty)}</b></td>
+              <td class="num">
+                <input type="number" step="any" data-ye-idx="${i}"
+                       style="width:96px;text-align:right;font-weight:700;background:#fff"
+                       placeholder="Nhập SL..."
+                       value="${escHtml(r.actual_str)}"
+                       onfocus="this.select()"
+                       oninput="onYearEndActualInput(${r.product_id}, this.value)"
+                       onkeydown="onYearEndInputKeyDown(event, ${i})" />
+              </td>
+              <td class="num" id="yeDiff_${r.product_id}">${diffHtml}</td>
+              <td style="text-align:center" id="yeBadge_${r.product_id}">${badgeHtml}</td>
+              ${canCost ? `<td class="num" id="yeAmt_${r.product_id}">${amtHtml}</td>` : ''}
+            </tr>
+          `;
+        }).join('') || `<tr><td colspan="${canCost ? 9 : 8}" style="text-align:center;color:#64748b;padding:20px">Không có vật tư nào trong bộ lọc này.</td></tr>`}
+      </tbody>
+    </table>
+  `;
+}
+
+async function exportYearEndAuditExcel() {
+  const checkedRows = yearEndAuditRows.filter((r) => r.actual_str !== '' || Math.abs(r.book_qty) > 1e-9);
+  const canCost = state.user?.can_view_cost;
+  const rows = checkedRows.map((r, idx) => {
+    const st = getYearEndRowStatus(r);
+    return {
+      stt: idx + 1,
+      code: r.code,
+      name: r.name,
+      unit_name: r.unit_name,
+      book_qty: r.book_qty,
+      actual_qty: r.actual_str === '' ? '' : Number(r.actual_str),
+      diff_qty: st.status === 'EMPTY' ? '' : st.diff,
+      status: st.status === 'SHORT' ? 'THIẾU' : (st.status === 'SURPLUS' ? 'THỪA' : (st.status === 'MATCH' ? 'KHỚP' : 'Chưa nhập')),
+      unit_price: r.unit_price,
+      diff_amt: st.status === 'EMPTY' ? 0 : st.diffAmt
+    };
+  });
+  const year = (document.getElementById('yeDate')?.value || todayISO()).slice(0, 4);
+  const fp = await callApi(window.api.exportExcel({
+    title: `BIÊN BẢN KIỂM KÊ KHO THỰC TẾ CUỐI NĂM ${year}`,
+    columns: [
+      { key: 'stt', label: 'STT', width: 7 },
+      { key: 'code', label: 'Mã vật tư', width: 15 },
+      { key: 'name', label: 'Tên hàng hóa / Vật tư', width: 36 },
+      { key: 'unit_name', label: 'ĐVT', width: 10 },
+      { key: 'book_qty', label: 'Tồn sổ sách', width: 14, isNumber: true },
+      { key: 'actual_qty', label: 'SL Thực tế', width: 14, isNumber: true },
+      { key: 'diff_qty', label: 'Chênh lệch (+/-)', width: 16, isNumber: true },
+      { key: 'status', label: 'Trạng thái', width: 13 },
+      ...(canCost ? [
+        { key: 'unit_price', label: 'Đơn giá', width: 18, isNumber: true, isCurrency: true },
+        { key: 'diff_amt', label: 'Giá trị chênh lệch', width: 22, isNumber: true, isCurrency: true }
+      ] : [])
+    ],
+    rows
+  }));
+  if (fp) showToast('📥 Đã xuất Excel Biên bản Kiểm kê: ' + fp);
+}
+
+function printYearEndAuditSheet() {
+  const checkedRows = yearEndAuditRows.filter((r) => r.actual_str !== '');
+  if (!checkedRows.length) return appAlert('Bạn chưa nhập số liệu thực tế cho vật tư nào để in biên bản!');
+  const dStr = document.getElementById('yeDate')?.value || todayISO();
+  const canCost = state.user?.can_view_cost;
+  const tbody = checkedRows.map((r, i) => {
+    const st = getYearEndRowStatus(r);
+    const color = st.status === 'SHORT' ? '#dc2626' : (st.status === 'SURPLUS' ? '#16a34a' : '#0f172a');
+    const lbl = st.status === 'SHORT' ? 'Thiếu' : (st.status === 'SURPLUS' ? 'Thừa' : 'Khớp');
+    return `<tr>
+      <td style="text-align:center">${i + 1}</td>
+      <td>${escHtml(r.code)}</td>
+      <td>${escHtml(r.name)}</td>
+      <td style="text-align:center">${escHtml(r.unit_name)}</td>
+      <td class="num">${fmtNum(r.book_qty)}</td>
+      <td class="num"><b>${fmtNum(Number(r.actual_str))}</b></td>
+      <td class="num" style="color:${color};font-weight:700">${st.diff > 0 ? '+' : ''}${fmtNum(st.diff)}</td>
+      <td style="text-align:center;color:${color};font-weight:700">${lbl}</td>
+      ${canCost ? `<td class="num" style="color:${color};font-weight:700">${st.diffAmt > 0 ? '+' : ''}${fmtMoney(st.diffAmt)}</td>` : ''}
+    </tr>`;
+  }).join('');
+  document.getElementById('printArea').innerHTML = `
+    <div style="font-weight:700;font-size:13px">${escHtml(state.company?.name || '')}</div>
+    <div style="font-size:12px;color:#475569;margin-bottom:8px">${escHtml(state.company?.address || '')}</div>
+    <div style="text-align:center;font-weight:800;font-size:16px;margin:6px 0">BIÊN BẢN KIỂM KÊ KHO THỰC TẾ CUỐI NĂM</div>
+    <div style="text-align:center;font-size:12.5px;margin-bottom:10px">Ngày kiểm kê: <b>${dStr}</b></div>
+    <table class="data-table doc-table" style="font-size:12px">
+      <thead><tr><th>STT</th><th>Mã</th><th>Tên vật tư</th><th>ĐVT</th><th class="num">Tồn sổ sách</th><th class="num">SL Thực tế</th><th class="num">Chênh lệch</th><th>Trạng thái</th>${canCost ? '<th class="num">Giá trị lệch</th>' : ''}</tr></thead>
+      <tbody>${tbody}</tbody>
+    </table>
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px;text-align:center;margin-top:26px;font-size:12.5px">
+      <div><b>Người kiểm kê</b><br/><i style="font-size:11px">(Ký, họ tên)</i></div>
+      <div><b>Thủ kho</b><br/><i style="font-size:11px">(Ký, họ tên)</i></div>
+      <div><b>Giám đốc / Duyệt</b><br/><i style="font-size:11px">(Ký, đóng dấu)</i></div>
+    </div>
+  `;
+  window.api.printCurrent();
+}
+
+function createKKVoucherFromYearEndAudit() {
+  if (guardAdminReadOnly()) return;
+  const diffRows = yearEndAuditRows
+    .map((r) => ({ r, st: getYearEndRowStatus(r) }))
+    .filter(({ st }) => st.status === 'SHORT' || st.status === 'SURPLUS');
+  if (!diffRows.length) {
+    return appAlert('Hiện chưa có vật tư nào bị Thiếu hoặc Thừa để lập phiếu điều chỉnh!');
+  }
+  const whId = Number(document.getElementById('yeWh')?.value || state.activeWarehouseId || state.master.warehouses[0]?.id);
+  const dStr = document.getElementById('yeDate')?.value || todayISO();
+  const prefill = {
+    warehouse_id: whId,
+    voucher_date: dStr,
+    note: `Điều chỉnh kiểm kê kho thực tế cuối năm (${dStr})`,
+    items: diffRows.map(({ r, st }) => ({
+      product_id: r.product_id,
+      to_product_id: r.product_id,
+      unit_id: r.unit_id,
+      conversion_rate: 1,
+      qty_input: st.diff,
+      actual_qty: Number(r.actual_str),
+      to_qty_base: 1,
+      unit_price: r.unit_price,
+      location_id: ''
+    }))
+  };
+  openVoucherModal('KK', prefill);
+}
+
 async function openMinMaxReport(mode) {
   const all = await callApi(window.api.reportNXT({ from_date: firstDayOfMonthISO(), to_date: todayISO(), warehouse_id: state.activeWarehouseId || null }));
   const filtered = mode === 'UNDER' ? all.filter((r) => r.min_stock > 0 && r.close_qty < r.min_stock) : all.filter((r) => r.max_stock > 0 && r.close_qty > r.max_stock);
@@ -2162,18 +2764,26 @@ function runProdListSearchNow() {
 
 async function exportProductsListExcel() {
   const prods = state.master?.products || [];
-  const rows = prods.map((p, idx) => ({
-    stt: idx + 1,
-    code: p.code || '',
-    name: p.name || '',
-    group_name: p.group_name || 'Chưa phân nhóm',
-    base_unit_name: p.base_unit_name || '',
-    current_stock: Number(p.current_stock || 0),
-    default_import_price: Number(p.default_import_price || 0),
-    default_export_price: Number(p.default_export_price || 0),
-    stock_value: Number(p.current_stock || 0) * Number(p.default_import_price || 0),
-    note: p.note || ''
-  }));
+  const customCols = state.master?.customColumns || [];
+  const rows = prods.map((p, idx) => {
+    const cObj = p.custom_fields_obj || {};
+    const base = {
+      stt: idx + 1,
+      code: p.code || '',
+      name: p.name || '',
+      group_name: p.group_name || 'Chưa phân nhóm',
+      base_unit_name: p.base_unit_name || '',
+      current_stock: Number(p.current_stock || 0),
+      default_import_price: Number(p.default_import_price || 0),
+      default_export_price: Number(p.default_export_price || 0),
+      stock_value: Number(p.current_stock || 0) * Number(p.default_import_price || 0),
+      note: p.note || ''
+    };
+    for (const c of customCols) {
+      base[`custom_${c.col_key}`] = cObj[c.col_key] ?? '';
+    }
+    return base;
+  });
   const canCost = state.user?.can_view_cost;
   const payload = {
     title: 'DANH SÁCH HÀNG HÓA VẬT TƯ TỒN KHO',
@@ -2189,7 +2799,8 @@ async function exportProductsListExcel() {
         { key: 'default_export_price', label: 'Đơn giá bán', width: 18, isNumber: true, isCurrency: true },
         { key: 'stock_value', label: 'Giá trị tồn kho', width: 22, isNumber: true, isCurrency: true }
       ] : []),
-      { key: 'note', label: 'Ghi chú', width: 24 }
+      { key: 'note', label: 'Ghi chú', width: 22 },
+      ...customCols.map((c) => ({ key: `custom_${c.col_key}`, label: c.col_label, width: 16, isNumber: c.col_type === 'number' }))
     ],
     rows
   };
@@ -2485,18 +3096,52 @@ async function submitUnitOrGroup(kind, editId = null) {
   closeModal();
 }
 
+function onRenameProdInput(val) {
+  const box = document.getElementById('rnProdSuggest');
+  if (!box) return;
+  const q = String(val || '').trim();
+  const prods = state.master.products || [];
+  const hits = q ? searchProductsSmart(prods, q).slice(0, 12) : prods.slice(0, 12);
+  box.style.display = 'block';
+  box.innerHTML = hits.length
+    ? hits.map((p) => `<div class="v-prod-suggest-item" onmousedown="event.preventDefault();pickRenameProduct(${p.id})"><div><b style="color:#0369a1">${escHtml(p.code)}</b> — ${escHtml(p.name)}</div></div>`).join('')
+    : `<div style="padding:7px 10px;color:#b45309;font-size:12px">Không tìm thấy "${escHtml(q)}"</div>`;
+}
+
+function pickRenameProduct(prodId) {
+  const p = (state.master.products || []).find((x) => Number(x.id) === Number(prodId));
+  if (!p) return;
+  const hid = document.getElementById('rnProd');
+  const inp = document.getElementById('rnProdInput');
+  const box = document.getElementById('rnProdSuggest');
+  if (hid) hid.value = p.id;
+  if (inp) inp.value = `${p.code} - ${p.name}`;
+  if (box) box.style.display = 'none';
+  document.getElementById('rnNewCode')?.focus();
+}
+
 function openRenameCodeModal() {
-  const opts = state.master.products.map((p) => `<option value="${p.id}">${p.code} - ${p.name}</option>`).join('');
+  if (guardAdminReadOnly()) return;
   openModal('Đổi mã Hàng hóa (Giữ nguyên lịch sử sổ kho)', `
     <div class="form-grid-2">
-      <div class="form-group"><label>Chọn hàng hóa</label><select id="rnProd">${opts}</select></div>
-      <div class="form-group"><label>Mã mới *</label><input id="rnNewCode" /></div>
+      <div class="form-group">
+        <label>Hàng hóa cần đổi mã</label>
+        <div class="v-prod-combo">
+          <input type="hidden" id="rnProd" value="" />
+          <input type="text" id="rnProdInput" class="v-prod-input" autocomplete="off" placeholder="Gõ tên hoặc mã vật tư..." oninput="onRenameProdInput(this.value)" onfocus="onRenameProdInput(this.value)" />
+          <div id="rnProdSuggest" class="v-prod-suggest" style="display:none"></div>
+        </div>
+      </div>
+      <div class="form-group"><label>Mã mới *</label><input id="rnNewCode" placeholder="Nhập mã mới..." /></div>
     </div>
-  `, `<button class="btn btn-secondary" onclick="closeModal()">Hủy</button><button class="btn btn-primary" onclick="submitRename()">Đổi mã</button>`);
+  `, `<button type="button" class="btn btn-secondary" onclick="closeModal()">Hủy</button><button type="button" class="btn btn-primary" onclick="submitRename()">Đổi mã</button>`);
+  setTimeout(() => document.getElementById('rnProdInput')?.focus(), 40);
 }
 
 async function submitRename() {
-  await callApi(window.api.renameProductCode({ productId: Number(document.getElementById('rnProd').value), newCode: document.getElementById('rnNewCode').value }));
+  const pid = Number(document.getElementById('rnProd')?.value || 0);
+  if (!pid) return appAlert('Vui lòng gõ và chọn hàng hóa cần đổi mã!');
+  await callApi(window.api.renameProductCode({ productId: pid, newCode: document.getElementById('rnNewCode').value }));
   state.masterDirty = true; closeModal(); showToast('Đã đổi mã hàng hóa!'); switchModule(state.currentModule);
 }
 
@@ -3315,19 +3960,19 @@ const MODULE_GUIDES = {
 };
 
 function renderModuleGuide(modKey) {
+  if (localStorage.getItem('nghia_kwa_show_guide_banner') !== '1') return '';
   const g = MODULE_GUIDES[modKey];
   if (!g) return '';
-  const collapsed = localStorage.getItem('nghia_kwa_guide_collapsed') === '1';
   return `
     <div class="guide-banner">
       <div class="guide-banner-head">
         <span>${g.title}</span>
         <div style="display:flex;gap:6px">
-          <button type="button" class="guide-toggle-btn" onclick="openUserGuideModal()">Xem sổ tay đầy đủ</button>
-          <button type="button" class="guide-toggle-btn" onclick="toggleGuideBanner()">${collapsed ? 'Hiện hướng dẫn ▾' : 'Thu gọn ▴'}</button>
+          <button type="button" class="guide-toggle-btn" onclick="openUserGuideModal()">Sổ tay đầy đủ</button>
+          <button type="button" class="guide-toggle-btn" onclick="toggleGuideBanner()">Ẩn ✕</button>
         </div>
       </div>
-      <div class="guide-banner-body ${collapsed ? 'hidden' : ''}">
+      <div class="guide-banner-body">
         <ul>${g.items.map((x) => `<li>${x}</li>`).join('')}</ul>
       </div>
     </div>
@@ -3335,8 +3980,8 @@ function renderModuleGuide(modKey) {
 }
 
 function toggleGuideBanner() {
-  const cur = localStorage.getItem('nghia_kwa_guide_collapsed') === '1';
-  localStorage.setItem('nghia_kwa_guide_collapsed', cur ? '0' : '1');
+  const cur = localStorage.getItem('nghia_kwa_show_guide_banner') === '1';
+  localStorage.setItem('nghia_kwa_show_guide_banner', cur ? '0' : '1');
   switchModule(state.currentModule);
 }
 

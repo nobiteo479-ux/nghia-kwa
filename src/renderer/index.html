@@ -137,6 +137,7 @@
               <div class="gear-sep"></div>
               <button type="button" class="gear-item" onclick="closeAllGearMenus();openCompanyModal()">🏢 Thông tin Công ty & Mẫu in</button>
               <button type="button" class="gear-item" onclick="closeAllGearMenus();openUserGuideModal()">📖 Hướng dẫn sử dụng</button>
+              <button type="button" class="gear-item" onclick="closeAllGearMenus();toggleGuideBanner()">💡 Bật/Tắt khung hướng dẫn nhanh</button>
               <button type="button" class="gear-item" onclick="closeAllGearMenus();checkAppUpdateNow()">⬆️ Kiểm tra cập nhật</button>
               <button type="button" class="gear-item" onclick="closeAllGearMenus();openAboutModal()">ℹ️ Thông tin phần mềm</button>
             </div>
@@ -159,9 +160,12 @@
   <!-- Modal dùng chung -->
   <div id="modalOverlay" class="modal-overlay hidden">
     <div id="modalBox" class="modal-box">
-      <div class="modal-header">
+      <div class="modal-header" ondblclick="toggleModalFullscreen()">
         <h2 id="modalTitle">Tiêu đề</h2>
-        <button class="modal-close" onclick="closeModal()">✕</button>
+        <div style="display:flex;align-items:center;gap:8px">
+          <button id="modalFullscreenBtn" type="button" class="modal-fs-btn" onclick="toggleModalFullscreen()" title="Phóng to toàn màn hình / Thu gọn">⛶ Toàn màn hình</button>
+          <button type="button" class="modal-close" onclick="closeModal()" title="Đóng (Esc)">✕</button>
+        </div>
       </div>
       <div id="modalBody" class="modal-body"></div>
       <div id="modalFooter" class="modal-footer"></div>

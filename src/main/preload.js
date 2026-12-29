@@ -79,6 +79,7 @@ contextBridge.exposeInMainWorld('api', {
   // Báo cáo
   reportNXT: (filters) => ipcRenderer.invoke('report:nxt', filters),
   reportStockCard: (filters) => ipcRenderer.invoke('report:stockCard', filters),
+  reportStockCardsBatch: (filters) => ipcRenderer.invoke('report:stockCardsBatch', filters),
   reportByLocation: (whId) => ipcRenderer.invoke('report:byLocation', whId),
   reportMultiUnit: (whId) => ipcRenderer.invoke('report:multiUnit', whId),
   reportDashboard: (payload) => ipcRenderer.invoke('report:dashboard', payload),

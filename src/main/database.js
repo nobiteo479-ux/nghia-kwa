@@ -1226,6 +1226,67 @@ class WarehouseDB {
     return { opening, movements, closing: { close_qty: runningQty, close_amt: runningAmt } };
   }
 
+  getAllStockCards({ from_date, to_date, warehouse_id, onlyWithActivity = true }) {
+    const whFilter = warehouse_id ? 'AND sl.warehouse_id = @warehouse_id' : '';
+    const params = { from_date, to_date, warehouse_id: warehouse_id || null };
+
+    const products = this.db.prepare(`
+      SELECT p.id, p.code, p.name, COALESCE(u.name, '') AS unit_name, COALESCE(g.name, '') AS group_name
+      FROM products p
+      LEFT JOIN units u ON u.id = p.base_unit_id
+      LEFT JOIN product_groups g ON g.id = p.group_id
+      WHERE p.is_active = 1
+      ORDER BY p.code ASC
+    `).all();
+
+    const openingRows = this.db.prepare(`
+      SELECT sl.product_id, COALESCE(SUM(sl.qty_in - sl.qty_out), 0) AS open_qty, COALESCE(SUM(sl.amount_in - sl.amount_out), 0) AS open_amt
+      FROM stock_ledger sl
+      WHERE sl.voucher_date < @from_date ${whFilter}
+      GROUP BY sl.product_id
+    `).all(params);
+    const openMap = new Map(openingRows.map((r) => [Number(r.product_id), r]));
+
+    const moveRows = this.db.prepare(`
+      SELECT sl.*, v.note, w.name AS warehouse_name, p.name AS partner_name
+      FROM stock_ledger sl
+      JOIN vouchers v ON v.id = sl.voucher_id
+      JOIN warehouses w ON w.id = sl.warehouse_id
+      LEFT JOIN partners p ON p.id = v.partner_id
+      WHERE sl.voucher_date >= @from_date AND sl.voucher_date <= @to_date ${whFilter}
+      ORDER BY sl.product_id ASC, sl.voucher_date ASC, sl.id ASC
+    `).all(params);
+    const moveMap = new Map();
+    for (const r of moveRows) {
+      const pid = Number(r.product_id);
+      if (!moveMap.has(pid)) moveMap.set(pid, []);
+      moveMap.get(pid).push(r);
+    }
+
+    const cards = [];
+    for (const prod of products) {
+      const op = openMap.get(Number(prod.id)) || { open_qty: 0, open_amt: 0 };
+      const rawMoves = moveMap.get(Number(prod.id)) || [];
+      let runningQty = Number(op.open_qty || 0);
+      let runningAmt = Number(op.open_amt || 0);
+      const movements = rawMoves.map((r) => {
+        runningQty += Number(r.qty_in || 0) - Number(r.qty_out || 0);
+        runningAmt += Number(r.amount_in || 0) - Number(r.amount_out || 0);
+        return { ...r, balance_qty: runningQty, balance_amt: runningAmt };
+      });
+      if (onlyWithActivity && Math.abs(Number(op.open_qty || 0)) < 1e-9 && movements.length === 0 && Math.abs(runningQty) < 1e-9) {
+        continue;
+      }
+      cards.push({
+        product: prod,
+        opening: { open_qty: Number(op.open_qty || 0), open_amt: Number(op.open_amt || 0) },
+        movements,
+        closing: { close_qty: runningQty, close_amt: runningAmt }
+      });
+    }
+    return cards;
+  }
+
   getStockByLocation(warehouseId = null) {
     const whFilter = warehouseId ? 'WHERE sl.warehouse_id = ?' : '';
     const params = warehouseId ? [warehouseId] : [];

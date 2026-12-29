@@ -86,7 +86,7 @@ function renderVoucherTemplate(templateId, { company, header, items, canViewCost
         </table>
         <div class="k80-hr"></div>
         ${showPrice ? `<div style="display:flex;justify-content:space-between;font-weight:700"><span>TỔNG CỘNG:</span><span>${fmtMoney(header.total_amount)} đ</span></div>` : ''}
-        <div class="k80-small" style="margin-top:6px">Người lập: ${header.created_by || 'admin'}</div>
+        <div class="k80-small" style="margin-top:6px">Người lập: ............................</div>
         <div class="k80-small" style="margin-top:16px;display:flex;justify-content:space-between">
           <span>Thủ kho ký</span><span>Người nhận ký</span>
         </div>
@@ -120,9 +120,9 @@ function renderVoucherTemplate(templateId, { company, header, items, canViewCost
           </tbody>
         </table>
         <div class="sig-row-3">
-          <div><b>Người lập phiếu</b><br/><i>(Ký, họ tên)</i><br/><br/><br/>${header.created_by || ''}</div>
-          <div><b>Thủ kho xuất/nhập</b><br/><i>(Ký, họ tên)</i><br/><br/><br/>${company.storekeeper || ''}</div>
-          <div><b>Đội trưởng / Người nhận</b><br/><i>(Ký, họ tên)</i><br/><br/><br/></div>
+          <div><b>Người lập phiếu</b><br/><i>(Ký, họ tên)</i><br/><br/><br/><br/></div>
+          <div><b>Thủ kho xuất/nhập</b><br/><i>(Ký, họ tên)</i><br/><br/><br/><br/></div>
+          <div><b>Đội trưởng / Người nhận</b><br/><i>(Ký, họ tên)</i><br/><br/><br/><br/></div>
         </div>
       </div>
     `;
@@ -164,10 +164,10 @@ function renderVoucherTemplate(templateId, { company, header, items, canViewCost
       </table>
       ${showPrice ? `<div style="margin-top:8px;font-size:${isA5 ? '10pt' : '11.5pt'}"><b>Tổng số tiền (viết bằng chữ):</b> <i>${readMoneyVN(header.total_amount)}</i>.</div>` : ''}
       <div class="sig-row">
-        <div><b>Người lập phiếu</b><br/><i>(Ký, họ tên)</i><br/><br/><br/>${header.created_by || ''}</div>
-        <div><b>Người giao / nhận</b><br/><i>(Ký, họ tên)</i><br/><br/><br/></div>
-        <div><b>Thủ kho</b><br/><i>(Ký, họ tên)</i><br/><br/><br/>${company.storekeeper || ''}</div>
-        <div><b>Kế toán trưởng / GĐ</b><br/><i>(Ký, họ tên)</i><br/><br/><br/>${company.director || ''}</div>
+        <div><b>Người lập phiếu</b><br/><i>(Ký, họ tên)</i><br/><br/><br/><br/></div>
+        <div><b>Người giao / nhận</b><br/><i>(Ký, họ tên)</i><br/><br/><br/><br/></div>
+        <div><b>Thủ kho</b><br/><i>(Ký, họ tên)</i><br/><br/><br/><br/></div>
+        <div><b>Kế toán trưởng / GĐ</b><br/><i>(Ký, họ tên)</i><br/><br/><br/><br/></div>
       </div>
     </div>
   `;

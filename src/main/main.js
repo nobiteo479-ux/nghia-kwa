@@ -448,6 +448,7 @@ function registerIpcHandlers() {
   // Báo cáo
   safeHandle('report:nxt', (filters) => db.getNXTReport(filters));
   safeHandle('report:stockCard', (filters) => db.getStockCard(filters));
+  safeHandle('report:stockCardsBatch', (filters) => db.getAllStockCards(filters));
   safeHandle('report:byLocation', (whId) => db.getStockByLocation(whId));
   safeHandle('report:multiUnit', (whId) => db.getMultiUnitStockReport(whId));
   safeHandle('report:dashboard', ({ year, warehouseId }) => db.getDashboardSummary(year, warehouseId));
@@ -461,7 +462,7 @@ function registerIpcHandlers() {
     });
     if (canceled || !filePath) return null;
     const comp = db.getCompanyInfo();
-    await exportTableToExcel({ title, companyName: comp.name, columns, rows, filePath });
+    await exportTableToExcel({ title, companyName: comp.name, companyAddress: comp.address || '', companyPhone: comp.phone || '', columns, rows, filePath });
     return filePath;
   });
 

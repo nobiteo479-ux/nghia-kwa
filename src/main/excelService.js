@@ -406,18 +406,18 @@ function buildColsFromSelection(selectedColumns = []) {
 
 function isCurrencyColumn(col) {
   if (col.isCurrency) return true;
-  const k = normalizeHeader(col.key || '');
-  const l = normalizeHeader(col.label || '');
+  const k = normalizeVN(col.key || '');
+  const l = normalizeVN(col.label || '');
   return /(price|amt|amount|total|cost|value|gia|tien|von|thanh tien|gia tri)/.test(k) ||
          /(don gia|gia nhap|gia ban|gia tri|thanh tien|tong tien|gia von|so tien)/.test(l);
 }
 
 function isNumericColumn(col) {
   if (col.isNumber || isCurrencyColumn(col)) return true;
-  const k = normalizeHeader(col.key || '');
-  const l = normalizeHeader(col.label || '');
-  return /(qty|stock|count|so luong|ton dau|ton cuoi|sl nhap|sl xuat)/.test(k) ||
-         /(so luong|ton dau|ton cuoi|sl nhap|sl xuat)/.test(l);
+  const k = normalizeVN(col.key || '');
+  const l = normalizeVN(col.label || '');
+  return /(qty|stock|count|so luong|ton dau|ton cuoi|sl nhap|sl xuat|chenh lech)/.test(k) ||
+         /(so luong|ton dau|ton cuoi|sl nhap|sl xuat|sl thuc te|ton so sach|chenh lech)/.test(l);
 }
 
 function toExcelColLetter(colIdx1) {
@@ -431,8 +431,9 @@ function toExcelColLetter(colIdx1) {
   return s;
 }
 
-async function exportTableToExcel({ title, companyName, columns, rows, filePath }) {
+async function exportTableToExcel({ title, companyName, companyAddress = '', companyPhone = '', columns, rows, filePath }) {
   const safeCompany = companyName || 'CÔNG TY CP CẤP NƯỚC KIẾN TƯỜNG - XÍ NGHIỆP CẤP NƯỚC MỘC HÓA';
+  const companySub = [companyAddress, companyPhone ? `ĐT: ${companyPhone}` : ''].filter(Boolean).join('  |  ');
   const cleanTitle = String(title || 'BÁO CÁO KHO').replace(/_/g, ' ').trim().toUpperCase();
   const now = new Date();
   const p2 = (n) => String(n).padStart(2, '0');
@@ -457,7 +458,7 @@ async function exportTableToExcel({ title, companyName, columns, rows, filePath 
     })
   );
 
-  // Ưu tiên dùng ExcelJS để xuất file Excel đẹp chuẩn kế toán (màu tiêu đề, kẻ khung, định dạng tiền ₫, dòng Tổng cộng)
+  // Ưu tiên dùng ExcelJS để xuất file Excel đẹp chuẩn kế toán (kẻ ô đầy đủ, định dạng tiền ₫, dòng Tổng cộng + chữ ký)
   let ExcelJS = null;
   try { ExcelJS = require('exceljs'); } catch {}
 
@@ -466,73 +467,100 @@ async function exportTableToExcel({ title, companyName, columns, rows, filePath 
     wb.creator = 'NGHIA KWA';
     wb.created = now;
     const ws = wb.addWorksheet('BaoCao', {
-      views: [{ state: 'frozen', ySplit: 5 }],
+      views: [{ state: 'frozen', ySplit: 6 }],
       pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 }
     });
 
     const colCount = Math.max(1, enrichedCols.length);
     const lastColLetter = toExcelColLetter(colCount);
 
-    // Hàng 1: Tên công ty
+    // Hàng 1: Tên công ty (đen trắng in đậm)
     ws.mergeCells(`A1:${lastColLetter}1`);
     const c1 = ws.getCell('A1');
     c1.value = safeCompany;
-    c1.font = { name: 'Arial', size: 11, bold: true, color: { argb: 'FF1E3A8A' } };
+    c1.font = { name: 'Arial', size: 11.5, bold: true, color: { argb: 'FF000000' } };
     c1.alignment = { vertical: 'middle', horizontal: 'left' };
     ws.getRow(1).height = 22;
 
-    // Hàng 2: Tiêu đề báo cáo
+    // Hàng 2: Địa chỉ & SĐT
     ws.mergeCells(`A2:${lastColLetter}2`);
     const c2 = ws.getCell('A2');
-    c2.value = cleanTitle;
-    c2.font = { name: 'Arial', size: 15, bold: true, color: { argb: 'FF0F172A' } };
-    c2.alignment = { vertical: 'middle', horizontal: 'center' };
-    ws.getRow(2).height = 28;
+    c2.value = companySub;
+    c2.font = { name: 'Arial', size: 9.5, italic: true, color: { argb: 'FF000000' } };
+    c2.alignment = { vertical: 'middle', horizontal: 'left' };
+    ws.getRow(2).height = companySub ? 17 : 6;
 
-    // Hàng 3: Thời gian xuất
+    // Hàng 3: Tiêu đề báo cáo (đen in đậm)
     ws.mergeCells(`A3:${lastColLetter}3`);
     const c3 = ws.getCell('A3');
-    c3.value = exportStamp;
-    c3.font = { name: 'Arial', size: 10, italic: true, color: { argb: 'FF64748B' } };
+    c3.value = cleanTitle;
+    c3.font = { name: 'Arial', size: 15, bold: true, color: { argb: 'FF000000' } };
     c3.alignment = { vertical: 'middle', horizontal: 'center' };
-    ws.getRow(3).height = 18;
+    ws.getRow(3).height = 28;
 
-    // Hàng 4: Khoảng trắng
-    ws.getRow(4).height = 8;
+    // Hàng 4: Thời gian xuất
+    ws.mergeCells(`A4:${lastColLetter}4`);
+    const c4 = ws.getCell('A4');
+    c4.value = exportStamp;
+    c4.font = { name: 'Arial', size: 10, italic: true, color: { argb: 'FF000000' } };
+    c4.alignment = { vertical: 'middle', horizontal: 'center' };
+    ws.getRow(4).height = 18;
 
-    // Hàng 5: Tiêu đề cột
-    const headerRow = ws.getRow(5);
+    // Hàng 5: Khoảng trắng
+    ws.getRow(5).height = 8;
+
+    // Hàng 6: Tiêu đề cột (nền trắng, chữ đen in đậm, viền đen sắc nét)
+    const headerRow = ws.getRow(6);
     headerRow.height = 28;
-    const thinBorder = {
-      top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-      left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-      bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-      right: { style: 'thin', color: { argb: 'FFCBD5E1' } }
+    const cellBorder = {
+      top: { style: 'thin', color: { argb: 'FF000000' } },
+      left: { style: 'thin', color: { argb: 'FF000000' } },
+      bottom: { style: 'thin', color: { argb: 'FF000000' } },
+      right: { style: 'thin', color: { argb: 'FF000000' } }
+    };
+    const headerBorder = {
+      top: { style: 'medium', color: { argb: 'FF000000' } },
+      left: { style: 'thin', color: { argb: 'FF000000' } },
+      bottom: { style: 'medium', color: { argb: 'FF000000' } },
+      right: { style: 'thin', color: { argb: 'FF000000' } }
     };
     enrichedCols.forEach((col, i) => {
       const cell = headerRow.getCell(i + 1);
       cell.value = col.label;
-      cell.font = { name: 'Arial', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
-      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E40AF' } };
+      cell.font = { name: 'Arial', size: 10.5, bold: true, color: { argb: 'FF000000' } };
       cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
-      cell.border = thinBorder;
+      cell.border = headerBorder;
     });
 
-    // Dữ liệu chi tiết
-    const dataStartRow = 6;
+    // Tính trước độ rộng từng cột để tự căn chiều cao dòng khi chữ xuống dòng
+    const colWidths = enrichedCols.map((col, idx) => {
+      let maxLen = String(col.label || '').length + 4;
+      for (const r of normalizedRows) {
+        const val = r[idx];
+        const len = col._isCurrency
+          ? (Number(val || 0).toLocaleString('en-US') + ' ₫').length + 3
+          : String(val ?? '').length + 2;
+        if (len > maxLen) maxLen = len;
+      }
+      const keyNorm = normalizeVN(col.key || col.label || '');
+      if (/^(stt)$/.test(keyNorm)) return 7;
+      if (/^(dvt|don vi|unit)$/.test(keyNorm)) return Math.max(10, Math.min(14, maxLen));
+      if (col._isCurrency) return Math.max(16, Math.min(24, maxLen));
+      if (col._isNumber) return Math.max(12, Math.min(18, maxLen));
+      return Math.max(13, Math.min(38, maxLen));
+    });
+
+    // Dữ liệu chi tiết (nền trắng, chữ đen, kẻ ô đen đầy đủ)
+    const dataStartRow = 7;
     normalizedRows.forEach((vals, rIdx) => {
       const row = ws.getRow(dataStartRow + rIdx);
-      row.height = 21;
-      const isAlt = rIdx % 2 === 1;
+      let maxLines = 1;
       vals.forEach((v, cIdx) => {
         const col = enrichedCols[cIdx];
         const cell = row.getCell(cIdx + 1);
         cell.value = v;
-        cell.font = { name: 'Arial', size: 10, color: { argb: 'FF0F172A' } };
-        if (isAlt) {
-          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
-        }
-        cell.border = thinBorder;
+        cell.font = { name: 'Arial', size: 10, color: { argb: 'FF000000' } };
+        cell.border = cellBorder;
         if (col._isCurrency) {
           cell.numFmt = '#,##0 "₫"';
           cell.alignment = { vertical: 'middle', horizontal: 'right' };
@@ -540,33 +568,41 @@ async function exportTableToExcel({ title, companyName, columns, rows, filePath 
           cell.numFmt = '#,##0.###';
           cell.alignment = { vertical: 'middle', horizontal: 'right' };
         } else {
-          const isShortCenter = /^(stt|dvt|don vi|unit|code|ma)/.test(normalizeHeader(col.key || col.label || ''));
+          const isShortCenter = /^(stt|dvt|don vi|unit|code|ma|trang thai|status)/.test(normalizeVN(col.key || col.label || ''));
           cell.alignment = { vertical: 'middle', horizontal: isShortCenter ? 'center' : 'left', wrapText: true };
+          const txtLen = String(v ?? '').length;
+          const usableW = Math.max(8, colWidths[cIdx] - 2);
+          const estLines = Math.ceil(txtLen / usableW);
+          if (estLines > maxLines) maxLines = estLines;
         }
       });
+      row.height = Math.max(23, Math.min(60, maxLines * 16 + 7));
     });
 
-    // Dòng TỔNG CỘNG tự động bằng công thức SUM của Excel
+    // Dòng TỔNG CỘNG tự động bằng công thức SUM của Excel (nền trắng, chữ đen in đậm, viền kép đen)
+    let lastTableRow = dataStartRow + normalizedRows.length - 1;
     const hasSummable = enrichedCols.some((c) => c._isNumber);
     if (hasSummable && normalizedRows.length > 0) {
-      const dataEndRow = dataStartRow + normalizedRows.length - 1;
-      const totalRow = ws.getRow(dataEndRow + 1);
-      totalRow.height = 24;
+      const dataEndRow = lastTableRow;
+      lastTableRow = dataEndRow + 1;
+      const totalRow = ws.getRow(lastTableRow);
+      totalRow.height = 26;
+      const firstNumIdx = enrichedCols.findIndex((c) => c._isNumber);
+      const mergeEndCol = firstNumIdx >= 2 ? firstNumIdx : (colCount >= 3 ? 2 : 1);
       enrichedCols.forEach((col, cIdx) => {
         const cell = totalRow.getCell(cIdx + 1);
         const colLetter = toExcelColLetter(cIdx + 1);
-        cell.font = { name: 'Arial', size: 10.5, bold: true, color: { argb: 'FF0F172A' } };
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFF6FF' } };
+        cell.font = { name: 'Arial', size: 10.5, bold: true, color: { argb: 'FF000000' } };
         cell.border = {
-          top: { style: 'thin', color: { argb: 'FF1E40AF' } },
-          left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
-          bottom: { style: 'double', color: { argb: 'FF1E40AF' } },
-          right: { style: 'thin', color: { argb: 'FFCBD5E1' } }
+          top: { style: 'thin', color: { argb: 'FF000000' } },
+          left: { style: 'thin', color: { argb: 'FF000000' } },
+          bottom: { style: 'double', color: { argb: 'FF000000' } },
+          right: { style: 'thin', color: { argb: 'FF000000' } }
         };
         if (cIdx === 0) {
           cell.value = 'TỔNG CỘNG';
           cell.alignment = { vertical: 'middle', horizontal: 'center' };
-        } else if (col._isNumber && !/^(stt|don gia|gia nhap|gia ban)/.test(normalizeHeader(col.label || col.key || ''))) {
+        } else if (col._isNumber && !/^(stt|don gia|gia nhap|gia ban)/.test(normalizeVN(col.label || col.key || ''))) {
           cell.value = { formula: `SUM(${colLetter}${dataStartRow}:${colLetter}${dataEndRow})` };
           cell.numFmt = col._isCurrency ? '#,##0 "₫"' : '#,##0.###';
           cell.alignment = { vertical: 'middle', horizontal: 'right' };
@@ -574,6 +610,39 @@ async function exportTableToExcel({ title, companyName, columns, rows, filePath 
           cell.value = '';
         }
       });
+      if (mergeEndCol > 1) {
+        ws.mergeCells(`A${lastTableRow}:${toExcelColLetter(mergeEndCol)}${lastTableRow}`);
+      }
+    }
+
+    // Khối chữ ký (chỉ đen trắng, để trống ký tay)
+    if (colCount >= 3) {
+      const sigRowNum = lastTableRow + 2;
+      const g1End = Math.max(1, Math.floor(colCount / 3));
+      const g2Start = g1End + 1;
+      const g2End = Math.max(g2Start, Math.floor((colCount * 2) / 3));
+      const g3Start = Math.min(colCount, g2End + 1);
+      const sigBlocks = [
+        [1, g1End, 'Người lập biểu'],
+        [g2Start, g2End, 'Thủ kho'],
+        [g3Start, colCount, 'Kế toán trưởng / GĐ']
+      ];
+      ws.getRow(sigRowNum).height = 20;
+      ws.getRow(sigRowNum + 1).height = 17;
+      for (const [sCol, eCol, lbl] of sigBlocks) {
+        if (eCol > sCol) {
+          ws.mergeCells(`${toExcelColLetter(sCol)}${sigRowNum}:${toExcelColLetter(eCol)}${sigRowNum}`);
+          ws.mergeCells(`${toExcelColLetter(sCol)}${sigRowNum + 1}:${toExcelColLetter(eCol)}${sigRowNum + 1}`);
+        }
+        const tCell = ws.getRow(sigRowNum).getCell(sCol);
+        tCell.value = lbl;
+        tCell.font = { name: 'Arial', size: 10, bold: true, color: { argb: 'FF000000' } };
+        tCell.alignment = { vertical: 'middle', horizontal: 'center' };
+        const sCell = ws.getRow(sigRowNum + 1).getCell(sCol);
+        sCell.value = '(Ký, họ tên)';
+        sCell.font = { name: 'Arial', size: 9.5, italic: true, color: { argb: 'FF000000' } };
+        sCell.alignment = { vertical: 'middle', horizontal: 'center' };
+      }
     }
 
     // Tự động co giãn độ rộng cột đủ rộng để số tiền lớn không bao giờ bị ###
@@ -582,16 +651,16 @@ async function exportTableToExcel({ title, companyName, columns, rows, filePath 
       normalizedRows.forEach((vals) => {
         const val = vals[cIdx];
         const len = col._isCurrency
-          ? Math.round(Number(val || 0)).toLocaleString('en-US').length + 5
+          ? Math.round(Number(val || 0)).toLocaleString('en-US').length + 6
           : String(val ?? '').length + 3;
         if (len > maxLen) maxLen = len;
       });
-      ws.getColumn(cIdx + 1).width = Math.min(Math.max(maxLen, col._isCurrency ? 20 : 12), 48);
+      ws.getColumn(cIdx + 1).width = Math.min(Math.max(maxLen, col._isCurrency ? 20 : 10), 48);
     });
 
     ws.autoFilter = {
-      from: { row: 5, column: 1 },
-      to: { row: 5, column: colCount }
+      from: { row: 6, column: 1 },
+      to: { row: 6, column: colCount }
     };
 
     await wb.xlsx.writeFile(filePath);
@@ -601,6 +670,7 @@ async function exportTableToExcel({ title, companyName, columns, rows, filePath 
   // Fallback bằng SheetJS (vẫn giữ chuẩn kiểu số & định dạng tiền tệ #,##0 "₫")
   const aoa = [
     [safeCompany],
+    [companySub],
     [cleanTitle],
     [exportStamp],
     [],
@@ -613,10 +683,11 @@ async function exportTableToExcel({ title, companyName, columns, rows, filePath 
   ws['!merges'] = [
     { s: { r: 0, c: 0 }, e: { r: 0, c: Math.max(0, enrichedCols.length - 1) } },
     { s: { r: 1, c: 0 }, e: { r: 1, c: Math.max(0, enrichedCols.length - 1) } },
-    { s: { r: 2, c: 0 }, e: { r: 2, c: Math.max(0, enrichedCols.length - 1) } }
+    { s: { r: 2, c: 0 }, e: { r: 2, c: Math.max(0, enrichedCols.length - 1) } },
+    { s: { r: 3, c: 0 }, e: { r: 3, c: Math.max(0, enrichedCols.length - 1) } }
   ];
 
-  for (let r = 5; r < 5 + normalizedRows.length; r++) {
+  for (let r = 6; r < 6 + normalizedRows.length; r++) {
     for (let c = 0; c < enrichedCols.length; c++) {
       const addr = XLSX.utils.encode_cell({ r, c });
       if (ws[addr] && typeof ws[addr].v === 'number') {
