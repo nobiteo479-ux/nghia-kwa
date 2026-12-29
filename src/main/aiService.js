@@ -96,7 +96,7 @@ class AiAssistantService {
     }
   }
 
-  async _callGemini({ apiKey, model, systemInstruction, parts, jsonMode = false }) {
+  async _callGemini({ apiKey, model, systemInstruction, parts, jsonMode = false, maxOutputTokens = null, timeoutMs = 15000 }) {
     const key = String(apiKey || '').trim();
     if (!key) throw new Error('Chưa nhập Gemini API Key! Hãy vào tab ⚙️ Cài đặt AI để dán API Key miễn phí từ Google AI Studio.');
 
@@ -121,7 +121,7 @@ class AiAssistantService {
         contents: [{ role: 'user', parts }],
         generationConfig: {
           temperature: jsonMode ? 0.1 : 0.3,
-          maxOutputTokens: jsonMode ? 1500 : 1024,
+          maxOutputTokens: maxOutputTokens || (jsonMode ? 1500 : 1024),
           ...(jsonMode ? { responseMimeType: 'application/json' } : {})
         }
       };
@@ -130,7 +130,7 @@ class AiAssistantService {
       }
 
       const ac = new AbortController();
-      const timer = setTimeout(() => ac.abort(), 15000);
+      const timer = setTimeout(() => ac.abort(), Number(timeoutMs) || 15000);
       let res;
       try {
         res = await fetch(url, {
@@ -142,7 +142,7 @@ class AiAssistantService {
       } catch (netErr) {
         clearTimeout(timer);
         if (netErr && netErr.name === 'AbortError') {
-          lastErr = new Error('Kết nối tới Gemini quá chậm (quá 15 giây). Vui lòng thử lại sau ít giây.');
+          lastErr = new Error(`Kết nối tới Gemini quá chậm (quá ${Math.round((Number(timeoutMs) || 15000) / 1000)} giây). Vui lòng thử lại sau ít giây.`);
           continue;
         }
         throw new Error('Không có kết nối Internet để gọi Quản gia Mimi (AI). Các chức năng quản lý kho offline vẫn hoạt động bình thường!');
@@ -1014,6 +1014,129 @@ class AiAssistantService {
       partner_id: matchedPartner ? matchedPartner.id : '',
       partner_name: matchedPartner ? `${matchedPartner.code} - ${matchedPartner.name}` : '',
       note: String(parsed.note || '').trim(),
+      matched,
+      unmatched
+    };
+  }
+
+  async parseStockCountFromImages(warehouseDB, activeWarehouseId, { imagePaths = [], imageBase64List = [], textHint = '' } = {}) {
+    const cfg = this.loadConfig();
+    const master = warehouseDB.getMasterData(activeWarehouseId || null);
+
+    const validPaths = (Array.isArray(imagePaths) ? imagePaths : []).filter((p) => p && fs.existsSync(p));
+    const validB64 = (Array.isArray(imageBase64List) ? imageBase64List : []).filter((x) => x && x.data);
+    const totalImages = validPaths.length + validB64.length;
+    if (totalImages === 0) {
+      throw new Error('Vui lòng chọn ít nhất 1 ảnh chụp giấy kiểm kê (hoặc dán ảnh từ Zalo bằng Ctrl+V)!');
+    }
+    if (totalImages > 8) {
+      throw new Error('Mỗi lần quét tối đa 8 ảnh để AI đọc chính xác nhất. Hãy chia thành nhiều đợt quét nhé!');
+    }
+
+    const catalogLines = master.products
+      .map((p) => `${p.code} | ${p.name} | ${p.base_unit_name || ''} | tồn_sổ:${Number(p.current_stock || 0)}`)
+      .join('\n');
+
+    const systemInstruction = [
+      'Bạn là chuyên gia OCR đọc chữ viết tay & số kiểm kê kho vật tư ngành cấp nước cho phần mềm NGHIA KWA.',
+      'Nhiệm vụ: Đọc TẤT CẢ các dòng vật tư và SỐ LƯỢNG KIỂM ĐẾM THỰC TẾ ghi bằng tay (hoặc đánh máy + viết tay số bên cạnh) trong các ảnh đính kèm, rồi đối chiếu vào đúng MÃ HÀNG (product_code) trong DANH MỤC KHO.',
+      'Quy tắc quan trọng:',
+      '1. Nhận diện chính xác cả chữ viết tay lẫn số viết tay (kể cả số 0 khi hết hàng, số thập phân như 12.5 hoặc 12,5 -> chuẩn hóa thành 12.5).',
+      '2. Nếu trên giấy có số bị gạch bỏ và viết lại số mới bên cạnh -> lấy SỐ MỚI CUỐI CÙNG và ghi chú "đã gạch sửa".',
+      '3. Nếu ảnh là bảng in sẵn có cột "Tồn sổ sách" và cột "Thực tế" viết tay -> CHỈ lấy số ở cột viết tay thực tế (nếu người dùng đánh dấu tick ✓ hoặc dấu = thì hiểu là bằng tồn sổ sách).',
+      '4. Hiểu từ viết tắt ngành cấp nước: co/cút = Coude, nối = Manchon, tê = Tê/Tee, rắc co = Racco, thu/giảm = Côn/Giảm, đh/đhn = Đồng hồ nước, pvc = uPVC, pe = HDPE, ưu tiên đúng đường kính/phi (21, 27, 34, 42, 49, 60, 90, 114, 168, 220...).',
+      '5. KHÔNG tự bịa mã không có trong danh mục. Nếu không chắc mã nào khớp, để product_code là chuỗi rỗng "" và vẫn giữ raw_name + actual_qty.',
+      '6. Đánh giá độ tin cậy từng dòng: "HIGH" (rõ nét), "MEDIUM" (hơi mờ hoặc viết tắt), "LOW" (chữ/số khó đọc, cần thủ kho kiểm tra lại).',
+      'Trả về DUY NHẤT JSON hợp lệ theo schema:',
+      '{',
+      '  "items": [',
+      '    { "product_code": "VT-...", "raw_name": "chữ/tên ghi trên giấy", "actual_qty": 12, "confidence": "HIGH", "note": "" }',
+      '  ]',
+      '}'
+    ].join('\n');
+
+    const parts = [
+      {
+        text: `DANH MỤC VẬT TƯ TRONG KHO (Mã | Tên | ĐVT | Tồn sổ):\n${catalogLines}\n\nGHI CHÚ CỦA THỦ KHO (nếu có):\n${String(textHint || '').trim() || '(Không có - hãy đọc trực tiếp từ ảnh kiểm kê)'}`
+      }
+    ];
+
+    const mimeMap = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' };
+    for (const imgPath of validPaths) {
+      const ext = path.extname(imgPath).toLowerCase();
+      const mimeType = mimeMap[ext] || 'image/jpeg';
+      const b64 = fs.readFileSync(imgPath).toString('base64');
+      parts.push({ inlineData: { mimeType, data: b64 } });
+    }
+    for (const imgObj of validB64) {
+      const cleanData = String(imgObj.data).replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
+      parts.push({ inlineData: { mimeType: imgObj.mimeType || 'image/png', data: cleanData } });
+    }
+
+    const { text, modelUsed } = await this._callGemini({
+      apiKey: cfg.apiKey,
+      model: cfg.model,
+      systemInstruction,
+      parts,
+      jsonMode: true,
+      maxOutputTokens: 4096,
+      timeoutMs: 45000
+    });
+
+    let parsed;
+    try {
+      const cleaned = String(text || '').replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+      parsed = JSON.parse(cleaned);
+    } catch {
+      throw new Error('AI đọc ảnh trả về định dạng chưa chuẩn JSON. Hãy thử chụp ảnh rõ nét hơn hoặc chia ít trang hơn nhé!');
+    }
+
+    const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/[^a-z0-9]+/g, ' ').trim();
+    const prodByCode = new Map(master.products.map((p) => [String(p.code).toUpperCase(), p]));
+    const prodByNormName = new Map(master.products.map((p) => [norm(p.name), p]));
+
+    const matched = [];
+    const unmatched = [];
+    for (const it of (Array.isArray(parsed.items) ? parsed.items : [])) {
+      const rawQtyStr = String(it.actual_qty ?? '').replace(',', '.').trim();
+      const qty = Number(rawQtyStr);
+      if (rawQtyStr === '' || !Number.isFinite(qty) || qty < 0) continue;
+
+      const codeKey = String(it.product_code || '').trim().toUpperCase();
+      let prod = codeKey ? prodByCode.get(codeKey) : null;
+      if (!prod && it.raw_name) {
+        prod = prodByNormName.get(norm(it.raw_name)) || null;
+      }
+
+      const conf = ['HIGH', 'MEDIUM', 'LOW'].includes(String(it.confidence || '').toUpperCase())
+        ? String(it.confidence).toUpperCase()
+        : 'MEDIUM';
+
+      if (prod) {
+        matched.push({
+          product_id: Number(prod.id),
+          code: prod.code,
+          name: prod.name,
+          unit_name: prod.base_unit_name || '',
+          book_qty: Number(prod.current_stock || 0),
+          actual_qty: qty,
+          raw_name: String(it.raw_name || prod.name).trim(),
+          confidence: conf,
+          note: String(it.note || '').trim()
+        });
+      } else {
+        unmatched.push({
+          raw_name: String(it.raw_name || '(Không rõ tên)').trim(),
+          actual_qty: qty,
+          confidence: conf,
+          note: String(it.note || '').trim()
+        });
+      }
+    }
+
+    return {
+      modelUsed,
+      imageCount: totalImages,
       matched,
       unmatched
     };

@@ -234,7 +234,8 @@ function registerIpcHandlers() {
     'template:save', 'template:delete',
     'report:calcWeightedCost',
     'gh:backupNow',
-    'app:printCurrent'
+    'app:printCurrent',
+    'sys:cleanAuditLogs'
   ]);
 
   const isStorekeeperWriteAllowed = () => {
@@ -321,6 +322,7 @@ function registerIpcHandlers() {
       throw new Error('❌ Mật khẩu bí mật không đúng!');
     }
     tempStorekeeperOverride = true;
+    db.logAction(currentUsername(), 'TEMP_STOREKEEPER', 'users', activeSessionUser.id, `Mở khóa quyền Thủ kho tạm thời (${activeSessionUser.full_name || activeSessionUser.username})`);
     return { unlocked: true, source };
   });
   safeHandle('auth:lockTempStorekeeper', () => {
@@ -343,6 +345,7 @@ function registerIpcHandlers() {
   safeHandle('sys:getCompanyInfo', () => db.getCompanyInfo());
   safeHandle('sys:updateCompanyInfo', (data) => db.updateCompanyInfo(data, currentUsername()));
   safeHandle('sys:getAuditLogs', (limit) => db.getAuditLogs(limit));
+  safeHandle('sys:cleanAuditLogs', () => db.cleanAuditLogsNoise(currentUsername()));
   safeHandle('sys:getDbPath', () => dbPath);
 
   safeHandle('sys:backupLocalNow', async () => {
@@ -617,6 +620,18 @@ function registerIpcHandlers() {
     if (canceled || !filePaths.length) return null;
     return { filePath: filePaths[0], fileName: path.basename(filePaths[0]) };
   });
+  safeHandle('ai:pickImages', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: 'Chọn ảnh chụp giấy kiểm kê viết tay (có thể chọn nhiều ảnh)',
+      filters: [{ name: 'Ảnh (JPG, PNG, WEBP)', extensions: ['jpg', 'jpeg', 'png', 'webp'] }],
+      properties: ['openFile', 'multiSelections']
+    });
+    if (canceled || !filePaths.length) return [];
+    return filePaths.map((fp) => ({ filePath: fp, fileName: path.basename(fp) }));
+  });
+  safeHandle('ai:parseStockCount', ({ warehouseId, imagePaths, imageBase64List, textHint }) =>
+    aiService.parseStockCountFromImages(db, warehouseId || null, { imagePaths, imageBase64List, textHint })
+  );
 
   safeHandle('app:printCurrent', async (options = {}) => {
     mainWindow.webContents.print({ silent: false, printBackground: true, ...options });

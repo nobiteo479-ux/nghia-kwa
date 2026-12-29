@@ -768,6 +768,9 @@ async function importProductsFromExcel(filePath, db, username = 'admin', options
     'tong cong', 'cong cong', 'kien tuong, ngay', 'moc hoa, ngay'
   ];
 
+  if (typeof db.setBatchAuditMode === 'function') db.setBatchAuditMode(true);
+  let catRes = { categorized: 0 };
+  try {
   for (let r = dataStartRow; r < rows.length; r++) {
     const row = rows[r] || [];
     const rawName = row[cols.name];
@@ -994,7 +997,10 @@ async function importProductsFromExcel(filePath, db, username = 'admin', options
     }
   }
 
-  const catRes = importOpts.autoCategorize ? db.autoCategorizeProducts(username) : { categorized: 0 };
+  catRes = importOpts.autoCategorize ? db.autoCategorizeProducts(username) : { categorized: 0 };
+  } finally {
+    if (typeof db.setBatchAuditMode === 'function') db.setBatchAuditMode(false);
+  }
 
   let stockVoucherNo = null;
   let stockImportedCount = 0;
@@ -1019,6 +1025,16 @@ async function importProductsFromExcel(filePath, db, username = 'admin', options
       stockImportedTotalAmt += Number(it.qty_input || 0) * Number(it.unit_price || 0);
     }
   }
+
+  const importSummaryParts = [];
+  if (inserted > 0) importSummaryParts.push(`thêm mới ${inserted}`);
+  if (updated > 0) importSummaryParts.push(`cập nhật ${updated}`);
+  if (fieldsFilledCount > 0) importSummaryParts.push(`bổ sung ${fieldsFilledCount} trường`);
+  if (stockVoucherNo) importSummaryParts.push(`tạo phiếu tồn ${stockVoucherNo} (${stockImportedCount} vật tư)`);
+  const importSummaryText = importSummaryParts.length > 0
+    ? importSummaryParts.join(', ')
+    : `không có thay đổi (${unchanged} giữ nguyên)`;
+  db.logAction(username, 'IMPORT_EXCEL', 'products', fileName, `Import Excel "${fileName}" (Sheet: ${firstSheet}): ${importSummaryText}`);
 
   return {
     sheetName: firstSheet,

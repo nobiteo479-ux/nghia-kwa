@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('api', {
   getCompanyInfo: () => ipcRenderer.invoke('sys:getCompanyInfo'),
   updateCompanyInfo: (data) => ipcRenderer.invoke('sys:updateCompanyInfo', data),
   getAuditLogs: (limit) => ipcRenderer.invoke('sys:getAuditLogs', limit),
+  cleanAuditLogs: () => ipcRenderer.invoke('sys:cleanAuditLogs'),
   getDbPath: () => ipcRenderer.invoke('sys:getDbPath'),
   backupLocalNow: () => ipcRenderer.invoke('sys:backupLocalNow'),
   restoreLocalNow: () => ipcRenderer.invoke('sys:restoreLocalNow'),
@@ -100,5 +101,7 @@ contextBridge.exposeInMainWorld('api', {
   aiTestConnection: (cfg) => ipcRenderer.invoke('ai:testConnection', cfg),
   aiAsk: (payload) => ipcRenderer.invoke('ai:ask', payload),
   aiParseVoucher: (payload) => ipcRenderer.invoke('ai:parseVoucher', payload),
-  aiPickImage: () => ipcRenderer.invoke('ai:pickImage')
+  aiPickImage: () => ipcRenderer.invoke('ai:pickImage'),
+  aiPickImages: () => ipcRenderer.invoke('ai:pickImages'),
+  aiParseStockCount: (payload) => ipcRenderer.invoke('ai:parseStockCount', payload)
 });

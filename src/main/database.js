@@ -183,10 +183,41 @@ class WarehouseDB {
     return { categorized, remaining: ungrouped.length - categorized };
   }
 
+  setBatchAuditMode(enabled) {
+    this._batchAuditMode = !!enabled;
+  }
+
   logAction(username, action, entity, entityId = '', detail = '') {
+    const act = String(action || '').toUpperCase();
+    const ent = String(entity || '');
+    const user = username || 'admin';
+
+    // Bỏ qua các thao tác phụ / rác không cần ghi nhật ký chi tiết
+    if (['AUTO_GROUP', 'CREATE_TEMPLATE', 'UPDATE_TEMPLATE', 'DELETE_TEMPLATE'].includes(act)) {
+      return;
+    }
+
+    // Khi đang import Excel hàng loạt, gom chung 1 dòng IMPORT_EXCEL ở cuối thay vì ghi từng vật tư
+    if (this._batchAuditMode && ent === 'products' && ['IMPORT_FILL', 'UPDATE_PRICE', 'CREATE', 'UPDATE'].includes(act)) {
+      return;
+    }
+
+    // Tránh ghi trùng nhiều dòng LOGIN liên tiếp của cùng 1 tài khoản trong vòng 30 phút
+    if (act === 'LOGIN') {
+      try {
+        const recent = this.db.prepare(`
+          SELECT id FROM audit_logs
+          WHERE username = ? AND action = 'LOGIN'
+            AND (strftime('%s', 'now', 'localtime') - strftime('%s', created_at)) < 1800
+          ORDER BY id DESC LIMIT 1
+        `).get(user);
+        if (recent) return;
+      } catch {}
+    }
+
     this.db.prepare(
       'INSERT INTO audit_logs (username, action, entity, entity_id, detail) VALUES (?, ?, ?, ?, ?)'
-    ).run(username || 'admin', action, entity, String(entityId), detail);
+    ).run(user, act, ent, String(entityId), detail);
   }
 
   close() {
@@ -414,7 +445,109 @@ class WarehouseDB {
   }
 
   getAuditLogs(limit = 200) {
-    return this.db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?').all(limit);
+    const maxRows = Math.max(50, Number(limit) || 200);
+    const rawLimit = Math.min(maxRows * 10, 3000);
+    const rows = this.db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?').all(rawLimit);
+    const IGNORED_ACTIONS = new Set(['AUTO_GROUP', 'CREATE_TEMPLATE', 'UPDATE_TEMPLATE', 'DELETE_TEMPLATE']);
+    const GROUPABLE_PRODUCT_ACTIONS = new Set(['IMPORT_FILL', 'UPDATE_PRICE', 'CREATE', 'UPDATE']);
+
+    const formatDetailNumbers = (text) => {
+      if (!text) return '';
+      return String(text).replace(/(Tổng(?: mới)?:\s*)(\d+(?:\.\d+)?)(?!\s*đ)/g, (_, prefix, numStr) => {
+        const n = Math.round(Number(numStr));
+        return Number.isFinite(n) ? `${prefix}${n.toLocaleString('vi-VN')} đ` : `${prefix}${numStr}`;
+      });
+    };
+
+    const grouped = [];
+    let i = 0;
+    while (i < rows.length && grouped.length < maxRows) {
+      const row = rows[i];
+      if (IGNORED_ACTIONS.has(row.action)) {
+        i++;
+        continue;
+      }
+
+      // Gom các dòng nhật ký thao tác vật tư giống nhau trong cùng 1 phút (dữ liệu cũ từ các phiên bản trước)
+      if (row.entity === 'products' && GROUPABLE_PRODUCT_ACTIONS.has(row.action)) {
+        const minuteKey = String(row.created_at || '').slice(0, 16);
+        let j = i + 1;
+        while (
+          j < rows.length &&
+          rows[j].username === row.username &&
+          rows[j].entity === 'products' &&
+          rows[j].action === row.action &&
+          String(rows[j].created_at || '').slice(0, 16) === minuteKey
+        ) {
+          j++;
+        }
+        const count = j - i;
+        if (count > 1) {
+          const isImportFill = row.action === 'IMPORT_FILL';
+          const summaryAction = isImportFill ? 'IMPORT_EXCEL' : row.action;
+          const summaryDetail = isImportFill
+            ? `Import / bổ sung dữ liệu vật tư từ Excel (đã gom ${count} dòng giống nhau)`
+            : row.action === 'UPDATE_PRICE'
+              ? `Cập nhật đơn giá hàng loạt từ Excel (đã gom ${count} vật tư)`
+              : row.action === 'CREATE'
+                ? `Thêm mới vật tư hàng loạt (đã gom ${count} vật tư)`
+                : `Cập nhật danh mục vật tư hàng loạt (đã gom ${count} vật tư)`;
+          grouped.push({
+            ...row,
+            action: summaryAction,
+            detail: summaryDetail,
+            grouped_count: count,
+          });
+          i = j;
+          continue;
+        }
+      }
+
+      grouped.push({
+        ...row,
+        detail: formatDetailNumbers(row.detail),
+      });
+      i++;
+    }
+    return grouped;
+  }
+
+  cleanAuditLogsNoise(username = 'admin') {
+    const tx = this.db.transaction(() => {
+      const r1 = this.db.prepare(
+        "DELETE FROM audit_logs WHERE action IN ('IMPORT_FILL', 'AUTO_GROUP', 'CREATE_TEMPLATE', 'UPDATE_TEMPLATE', 'DELETE_TEMPLATE')"
+      ).run();
+
+      // Xóa các dòng LOGIN trùng lặp của cùng 1 tài khoản trong vòng 30 phút (giữ lại bản mới nhất)
+      const logins = this.db.prepare(
+        "SELECT id, username, created_at FROM audit_logs WHERE action = 'LOGIN' ORDER BY id DESC"
+      ).all();
+      const keptLastByUser = new Map();
+      const dupIds = [];
+      for (const row of logins) {
+        const ts = Date.parse(String(row.created_at || '').replace(' ', 'T'));
+        const prevTs = keptLastByUser.get(row.username);
+        if (Number.isFinite(ts) && Number.isFinite(prevTs) && Math.abs(prevTs - ts) < 30 * 60 * 1000) {
+          dupIds.push(row.id);
+        } else {
+          keptLastByUser.set(row.username, ts);
+        }
+      }
+      let dupDeleted = 0;
+      if (dupIds.length > 0) {
+        const delStmt = this.db.prepare('DELETE FROM audit_logs WHERE id = ?');
+        for (const id of dupIds) {
+          delStmt.run(id);
+          dupDeleted++;
+        }
+      }
+      return (r1.changes || 0) + dupDeleted;
+    });
+    const deleted = tx();
+    if (deleted > 0) {
+      this.logAction(username, 'CLEAN_LOG', 'system', '', `Dọn dẹp ${deleted} dòng nhật ký rác cũ`);
+    }
+    return { deleted };
   }
 
   _checkLockDate(voucherDate) {
@@ -980,7 +1113,7 @@ class WarehouseDB {
         }
       }
 
-      this.logAction(username, 'CREATE', 'vouchers', vId, `${voucherNo} (${voucher_type}) - Tổng: ${totalAmount}`);
+      this.logAction(username, 'CREATE', 'vouchers', vId, `${voucherNo} (${voucher_type}) - Tổng: ${Math.round(Number(totalAmount || 0)).toLocaleString('vi-VN')} đ`);
       return { id: vId, voucher_no: voucherNo };
     });
 
@@ -1065,7 +1198,7 @@ class WarehouseDB {
         }
       }
 
-      this.logAction(username, 'UPDATE', 'vouchers', vid, `Sửa phiếu ${voucherNo} (${vType}) - Tổng mới: ${totalAmount}`);
+      this.logAction(username, 'UPDATE', 'vouchers', vid, `Sửa phiếu ${voucherNo} (${vType}) - Tổng mới: ${Math.round(Number(totalAmount || 0)).toLocaleString('vi-VN')} đ`);
       return { id: vid, voucher_no: voucherNo };
     });
 

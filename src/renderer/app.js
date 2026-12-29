@@ -4,6 +4,16 @@ function escHtml(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+function normalizeSearchVN(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .trim();
+}
+
 function appAlert(message, title = 'Thông báo') {
   return new Promise((resolve) => {
     const ov = document.getElementById('dialogOverlay');
@@ -2148,6 +2158,195 @@ function printSelectedStockCards() {
 // ===== KIỂM TRA KHO THỰC TẾ CUỐI NĂM (TỰ TÍNH THỪA XANH / THIẾU ĐỎ) =====
 let yearEndAuditRows = [];
 let yearEndAuditFilter = 'ALL';
+let yearEndAiFiles = [];
+let yearEndAiPasted = [];
+let yearEndAiPreview = null;
+
+function toggleYearEndAiScanPanel(forceState) {
+  const panel = document.getElementById('yeAiScanPanel');
+  if (!panel) return;
+  const show = typeof forceState === 'boolean' ? forceState : (panel.style.display === 'none');
+  panel.style.display = show ? 'block' : 'none';
+  if (show) renderYearEndAiFileList();
+}
+
+function renderYearEndAiFileList() {
+  const box = document.getElementById('yeAiFileList');
+  if (!box) return;
+  const chips = [];
+  yearEndAiFiles.forEach((f, idx) => {
+    chips.push(`<span style="display:inline-flex;align-items:center;gap:5px;background:#ede9fe;color:#4c1d95;padding:3px 9px;border-radius:14px;font-size:12px;font-weight:600;">🖼️ ${escHtml(f.fileName)} <a href="#" onclick="event.preventDefault();yearEndAiFiles.splice(${idx},1);renderYearEndAiFileList();" style="color:#dc2626;text-decoration:none;font-weight:800;">×</a></span>`);
+  });
+  yearEndAiPasted.forEach((p, idx) => {
+    chips.push(`<span style="display:inline-flex;align-items:center;gap:5px;background:#dbeafe;color:#1e40af;padding:3px 9px;border-radius:14px;font-size:12px;font-weight:600;">📋 ${escHtml(p.name)} <a href="#" onclick="event.preventDefault();yearEndAiPasted.splice(${idx},1);renderYearEndAiFileList();" style="color:#dc2626;text-decoration:none;font-weight:800;">×</a></span>`);
+  });
+  if (!chips.length) {
+    box.innerHTML = `<span style="font-size:12px;color:#64748b;">Chưa chọn ảnh nào. Hãy bấm <b>Chọn ảnh từ máy</b> hoặc <b>Ctrl + V</b> dán ảnh vào khung nét đứt phía trên.</span>`;
+  } else {
+    box.innerHTML = chips.join('') + `<button type="button" class="btn-compact" style="margin-left:auto" onclick="yearEndAiFiles=[];yearEndAiPasted=[];yearEndAiPreview=null;renderYearEndAiFileList();document.getElementById('yeAiResultArea').innerHTML='';">🗑️ Xóa hết ảnh</button>`;
+  }
+}
+
+async function pickYearEndAiImages() {
+  const picked = await callApi(window.api.aiPickImages());
+  if (!Array.isArray(picked) || !picked.length) return;
+  for (const f of picked) {
+    if (!yearEndAiFiles.some((x) => x.filePath === f.filePath)) {
+      yearEndAiFiles.push(f);
+    }
+  }
+  renderYearEndAiFileList();
+}
+
+function handleYearEndAiPaste(e) {
+  const items = e.clipboardData?.items || [];
+  let added = 0;
+  for (const item of items) {
+    if (item.type && item.type.startsWith('image/')) {
+      const file = item.getAsFile();
+      if (!file) continue;
+      added++;
+      const reader = new FileReader();
+      const idxNum = yearEndAiPasted.length + added;
+      reader.onload = () => {
+        yearEndAiPasted.push({
+          name: `Ảnh dán #${idxNum}`,
+          mimeType: file.type || 'image/png',
+          data: String(reader.result || '')
+        });
+        renderYearEndAiFileList();
+      };
+      reader.readAsDataURL(file);
+    }
+  }
+  if (added > 0) {
+    e.preventDefault();
+    showToast(`📋 Đã dán ${added} ảnh kiểm kê! Bấm "AI Đọc chữ & số" để phân tích.`);
+  }
+}
+
+async function runYearEndAiScan() {
+  if (!yearEndAiFiles.length && !yearEndAiPasted.length) {
+    return appAlert('Vui lòng chọn ít nhất 1 ảnh chụp giấy kiểm kê (hoặc dán ảnh từ Zalo bằng Ctrl+V) trước khi bấm quét!');
+  }
+  const btn = document.getElementById('yeAiRunBtn');
+  const resArea = document.getElementById('yeAiResultArea');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ AI đang đọc chữ viết tay...'; }
+  if (resArea) {
+    resArea.innerHTML = `<div style="padding:12px;text-align:center;color:#5b21b6;font-weight:600;background:#fff;border-radius:8px;border:1px solid #e9d5ff;">⏳ Quản gia Mimi AI đang đọc ảnh viết tay và đối chiếu mã vật tư trong kho... (khoảng 5–15 giây)</div>`;
+  }
+  try {
+    const whId = document.getElementById('yeWh')?.value || null;
+    const textHint = document.getElementById('yeAiHint')?.value || '';
+    const data = await callApi(window.api.aiParseStockCount({
+      warehouseId: whId,
+      imagePaths: yearEndAiFiles.map((f) => f.filePath),
+      imageBase64List: yearEndAiPasted,
+      textHint
+    }));
+    if (!data) {
+      if (resArea) resArea.innerHTML = '';
+      return;
+    }
+    yearEndAiPreview = {
+      modelUsed: data.modelUsed,
+      imageCount: data.imageCount,
+      matched: (data.matched || []).map((m) => ({ ...m, selected: true })),
+      unmatched: data.unmatched || []
+    };
+    renderYearEndAiPreview();
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '✨ AI Đọc chữ & số'; }
+  }
+}
+
+function renderYearEndAiPreview() {
+  const resArea = document.getElementById('yeAiResultArea');
+  if (!resArea || !yearEndAiPreview) return;
+  const { matched, unmatched, imageCount, modelUsed } = yearEndAiPreview;
+  const confBadge = (c) => c === 'HIGH'
+    ? '<span style="background:#dcfce7;color:#166534;padding:2px 7px;border-radius:10px;font-size:11px;font-weight:700;">🟢 Rõ nét</span>'
+    : (c === 'LOW'
+      ? '<span style="background:#fee2e2;color:#991b1b;padding:2px 7px;border-radius:10px;font-size:11px;font-weight:700;">🔴 Cần kiểm tra</span>'
+      : '<span style="background:#fef3c7;color:#92400e;padding:2px 7px;border-radius:10px;font-size:11px;font-weight:700;">🟡 Xem lại</span>');
+
+  const unmatchedHtml = unmatched.length
+    ? `<div style="margin-top:8px;padding:8px 10px;background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;font-size:12px;color:#92400e;">
+        <b>⚠️ ${unmatched.length} dòng trên ảnh chưa khớp tự động được mã kho (bạn kiểm tra nhập tay):</b>
+        <ul style="margin:4px 0 0 18px;padding:0;">${unmatched.map((u) => `<li><b>${escHtml(u.raw_name)}</b> → SL đọc được: <b>${fmtNum(u.actual_qty)}</b>${u.note ? ` (${escHtml(u.note)})` : ''}</li>`).join('')}</ul>
+      </div>`
+    : '';
+
+  if (!matched.length) {
+    resArea.innerHTML = `<div style="padding:10px;background:#fff;border:1px solid #fca5a5;border-radius:8px;color:#b91c1c;font-size:13px;">AI chưa khớp được dòng vật tư nào từ ${imageCount} ảnh. Hãy thử chụp gần hơn, đủ ánh sáng hoặc ghi rõ tên/mã vật tư.</div>${unmatchedHtml}`;
+    return;
+  }
+
+  resArea.innerHTML = `
+    <div style="background:#fff;border:1px solid #ddd6fe;border-radius:8px;padding:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <div style="font-size:13px;font-weight:700;color:#1e293b;">✅ Đọc được <b>${matched.length}</b> vật tư từ ${imageCount} ảnh <span style="font-weight:400;color:#64748b;font-size:11.5px;">(${escHtml(modelUsed || 'Gemini AI')})</span></div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <select id="yeAiApplyMode" style="font-size:12px;padding:4px 8px;">
+            <option value="overwrite">Ghi đè SL thực tế</option>
+            <option value="add">Cộng dồn vào SL đã nhập</option>
+          </select>
+          <button type="button" class="btn btn-success" onclick="applyYearEndAiToTable()">✅ Áp dụng vào bảng kiểm kê</button>
+        </div>
+      </div>
+      <div style="max-height:230px;overflow:auto;">
+        <table class="data-table v-table-compact">
+          <thead>
+            <tr>
+              <th style="width:32px;text-align:center">✓</th>
+              <th>Mã &amp; Tên vật tư trong kho</th>
+              <th>Chữ đọc trên giấy</th>
+              <th class="num" style="width:82px">Tồn sổ</th>
+              <th class="num" style="width:105px">SL AI đọc</th>
+              <th style="width:95px;text-align:center">Độ tin cậy</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${matched.map((m, idx) => `
+              <tr>
+                <td style="text-align:center"><input type="checkbox" ${m.selected ? 'checked' : ''} onchange="yearEndAiPreview.matched[${idx}].selected=this.checked" /></td>
+                <td><b>${escHtml(m.code)}</b> — ${escHtml(m.name)} <span style="color:#64748b;font-size:11px;">(${escHtml(m.unit_name)})</span></td>
+                <td style="font-size:12px;color:#475569;">${escHtml(m.raw_name)}${m.note ? `<div style="color:#b45309;font-size:11px;">📝 ${escHtml(m.note)}</div>` : ''}</td>
+                <td class="num">${fmtNum(m.book_qty)}</td>
+                <td class="num"><input type="number" step="any" value="${m.actual_qty}" style="width:88px;text-align:right;font-weight:700;" oninput="yearEndAiPreview.matched[${idx}].actual_qty=Number(this.value)" /></td>
+                <td style="text-align:center">${confBadge(m.confidence)}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+      ${unmatchedHtml}
+    </div>
+  `;
+}
+
+function applyYearEndAiToTable() {
+  if (!yearEndAiPreview || !yearEndAiPreview.matched.length) return;
+  const mode = document.getElementById('yeAiApplyMode')?.value || 'overwrite';
+  let applied = 0;
+  for (const m of yearEndAiPreview.matched) {
+    if (!m.selected || !Number.isFinite(Number(m.actual_qty)) || Number(m.actual_qty) < 0) continue;
+    const row = yearEndAuditRows.find((r) => r.product_id === Number(m.product_id));
+    if (!row) continue;
+    if (mode === 'add' && row.actual_str !== '' && Number.isFinite(Number(row.actual_str))) {
+      row.actual_str = String(Number((Number(row.actual_str) + Number(m.actual_qty)).toFixed(4)));
+    } else {
+      row.actual_str = String(Number(m.actual_qty));
+    }
+    applied++;
+  }
+  renderYearEndAuditTable();
+  toggleYearEndAiScanPanel(false);
+  yearEndAiFiles = [];
+  yearEndAiPasted = [];
+  yearEndAiPreview = null;
+  showToast(`✨ Đã tự động điền số lượng kiểm kê thực tế cho ${applied} vật tư từ ảnh chụp!`);
+}
 
 async function openYearEndStockCheckModal() {
   yearEndAuditFilter = 'ALL';
@@ -2168,9 +2367,29 @@ async function openYearEndStockCheckModal() {
         <label>Tìm nhanh mã / tên vật tư</label>
         <input id="yeSearch" placeholder="Gõ mã hoặc tên vật tư..." oninput="renderYearEndAuditTable()" />
       </div>
+      <button type="button" class="btn btn-primary" style="background:linear-gradient(135deg,#6366f1,#8b5cf6);border-color:#6366f1" onclick="toggleYearEndAiScanPanel()">📷 Quét ảnh kiểm kê AI</button>
       <button type="button" class="btn btn-success" style="background:#0f766e;border-color:#0f766e" onclick="exportYearEndAuditExcel()">📥 Xuất Excel</button>
       ${!isAdminReadOnly() ? `<button type="button" class="btn btn-secondary" onclick="printYearEndAuditSheet()">🖨️ In Biên bản</button>` : ''}
       ${!isAdminReadOnly() ? `<button type="button" class="btn btn-primary" onclick="createKKVoucherFromYearEndAudit()">✅ Lập phiếu điều chỉnh</button>` : ''}
+    </div>
+
+    <div id="yeAiScanPanel" style="display:none;background:linear-gradient(180deg,#f5f3ff,#ffffff);border:1.5px solid #c4b5fd;border-radius:12px;padding:12px 14px;margin-bottom:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <div style="font-weight:700;color:#4c1d95;font-size:14px;">📷 Quét ảnh giấy kiểm kê viết tay bằng AI (Tự đọc chữ &amp; số → điền vào bảng)</div>
+        <button type="button" class="btn-compact" onclick="toggleYearEndAiScanPanel(false)">✕ Đóng khung quét</button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+        <button type="button" class="btn btn-secondary" onclick="pickYearEndAiImages()">🖼️ Chọn ảnh từ máy (nhiều trang)</button>
+        <input id="yeAiHint" style="flex:1;min-width:220px" placeholder="Ghi chú thêm cho AI (VD: Cột ngoài cùng bên phải là số đếm thực tế)..." />
+        <button type="button" id="yeAiRunBtn" class="btn btn-primary" style="background:#6d28d9;border-color:#6d28d9" onclick="runYearEndAiScan()">✨ AI Đọc chữ &amp; số</button>
+      </div>
+      <div id="yeAiPasteZone" tabindex="0" onpaste="handleYearEndAiPaste(event)"
+           style="border:1.5px dashed #a78bfa;border-radius:8px;padding:8px 12px;background:#ffffff;font-size:12.5px;color:#5b21b6;cursor:pointer;margin-bottom:8px;"
+           title="Bấm vào đây rồi nhấn Ctrl+V để dán ảnh chụp gửi từ Zalo">
+        💡 Mẹo nhanh: Gửi ảnh từ điện thoại qua Zalo máy tính → bấm chuột phải <b>Sao chép hình ảnh</b> → bấm vào khung này rồi nhấn <b>Ctrl + V</b> để dán trực tiếp!
+      </div>
+      <div id="yeAiFileList" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;"></div>
+      <div id="yeAiResultArea"></div>
     </div>
 
     <div id="yeKpiBar" class="audit-kpi-row"></div>
@@ -3334,12 +3553,120 @@ async function submitCompany() {
   closeModal(); showToast('Đã lưu cấu hình!'); refreshGlobalState(true);
 }
 
+const AUDIT_ACTION_META = {
+  CREATE: { label: 'Tạo mới', bg: '#e8f5e9', color: '#1b5e20' },
+  UPDATE: { label: 'Cập nhật', bg: '#e3f2fd', color: '#0d47a1' },
+  DELETE: { label: 'Xóa', bg: '#ffebee', color: '#b71c1c' },
+  IMPORT_EXCEL: { label: 'Import Excel', bg: '#ede7f6', color: '#4527a0' },
+  IMPORT_FILL: { label: 'Import Excel', bg: '#ede7f6', color: '#4527a0' },
+  LOGIN: { label: 'Đăng nhập', bg: '#f1f5f9', color: '#334155' },
+  REGISTER: { label: 'Đăng ký TK', bg: '#e0f2fe', color: '#0369a1' },
+  TEMP_STOREKEEPER: { label: 'Mở quyền Thủ kho', bg: '#fef3c7', color: '#92400e' },
+  RENAME_CODE: { label: 'Đổi mã vật tư', bg: '#fff3e0', color: '#e65100' },
+  UPDATE_PRICE: { label: 'Cập nhật giá', bg: '#e0f7fa', color: '#006064' },
+  CLEAN_LOG: { label: 'Dọn nhật ký', bg: '#f3e5f5', color: '#6a1b9a' },
+  BACKUP: { label: 'Sao lưu', bg: '#e8f5e9', color: '#2e7d32' },
+  RESTORE: { label: 'Phục hồi', bg: '#fff8e1', color: '#f57f17' },
+};
+
+const AUDIT_ENTITY_LABEL = {
+  vouchers: 'Chứng từ kho',
+  products: 'Vật tư',
+  users: 'Tài khoản',
+  company_info: 'Cấu hình / Khóa sổ',
+  warehouses: 'Kho hàng',
+  partners: 'Đối tác',
+  units: 'Đơn vị tính',
+  product_groups: 'Nhóm vật tư',
+  system: 'Hệ thống',
+};
+
+let _auditLogCache = [];
+let _auditLogFilter = 'ALL';
+
+function _renderAuditLogRows() {
+  const tbody = document.getElementById('auditLogTbody');
+  const countEl = document.getElementById('auditLogCount');
+  if (!tbody) return;
+
+  const filtered = _auditLogCache.filter((l) => {
+    if (_auditLogFilter === 'ALL') return true;
+    if (_auditLogFilter === 'VOUCHERS') return l.entity === 'vouchers';
+    if (_auditLogFilter === 'IMPORT') return l.action === 'IMPORT_EXCEL' || l.action === 'IMPORT_FILL';
+    if (_auditLogFilter === 'MASTER') return ['products', 'warehouses', 'partners', 'units', 'product_groups'].includes(l.entity) && l.action !== 'IMPORT_EXCEL' && l.action !== 'IMPORT_FILL';
+    if (_auditLogFilter === 'SYSTEM') return ['users', 'company_info', 'system'].includes(l.entity);
+    return true;
+  });
+
+  if (countEl) countEl.textContent = `Hiển thị ${filtered.length} sự kiện quan trọng (đã tự động gom thao tác lặp)`;
+
+  if (filtered.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#64748b;padding:24px;">Không có nhật ký nào trong mục này.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = filtered.map((l) => {
+    const meta = AUDIT_ACTION_META[l.action] || { label: l.action, bg: '#f1f5f9', color: '#334155' };
+    const entLabel = AUDIT_ENTITY_LABEL[l.entity] || l.entity;
+    const badge = `<span style="display:inline-block;padding:2px 8px;border-radius:10px;font-size:11.5px;font-weight:700;background:${meta.bg};color:${meta.color};white-space:nowrap;">${escHtml(meta.label)}</span>`;
+    return `<tr>
+      <td style="white-space:nowrap;font-size:12.5px;color:#475569;">${escHtml(l.created_at || '')}</td>
+      <td style="font-weight:600;">${escHtml(l.username || '')}</td>
+      <td>${badge}</td>
+      <td style="white-space:nowrap;color:#334155;">${escHtml(entLabel)}</td>
+      <td>${escHtml(l.detail || '')}</td>
+    </tr>`;
+  }).join('');
+}
+
+function setAuditLogFilter(filterKey) {
+  _auditLogFilter = filterKey;
+  document.querySelectorAll('.audit-filter-btn').forEach((btn) => {
+    const active = btn.dataset.filter === filterKey;
+    btn.className = `btn btn-sm audit-filter-btn ${active ? 'btn-primary' : 'btn-secondary'}`;
+  });
+  _renderAuditLogRows();
+}
+
+async function cleanOldAuditLogs() {
+  if (!(await appConfirm('Dọn sạch các dòng nhật ký rác cũ (import lẻ từng dòng, phân nhóm tự động, đăng nhập trùng lặp)? Các nhật ký chứng từ và sự kiện quan trọng vẫn được giữ nguyên.'))) return;
+  const res = await callApi(window.api.cleanAuditLogs());
+  if (!res) return;
+  if (res.deleted > 0) {
+    showToast(`Đã dọn sạch ${res.deleted} dòng nhật ký rác cũ!`);
+  } else {
+    showToast('Nhật ký hệ thống đã gọn gàng, không có dòng rác cũ!');
+  }
+  await openAuditLogs();
+}
+
 async function openAuditLogs() {
-  const logs = await callApi(window.api.getAuditLogs(150));
-  openModal('Nhật ký hệ thống (Audit Log)', `
-    <table class="data-table"><thead><tr><th>Thời gian</th><th>Tài khoản</th><th>Hành động</th><th>Đối tượng</th><th>Chi tiết</th></tr></thead>
-    <tbody>${logs.map((l) => `<tr><td>${l.created_at}</td><td>${l.username}</td><td><b>${l.action}</b></td><td>${l.entity}</td><td>${l.detail}</td></tr>`).join('')}</tbody></table>
-  `, `<button class="btn btn-secondary" onclick="closeModal()">Đóng</button>`);
+  const logs = await callApi(window.api.getAuditLogs(200));
+  _auditLogCache = Array.isArray(logs) ? logs : [];
+  _auditLogFilter = 'ALL';
+  const canClean = isStorekeeperAllowed();
+  const body = `
+    <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;margin-bottom:10px;">
+      <div style="display:flex;flex-wrap:wrap;gap:6px;">
+        <button class="btn btn-sm btn-primary audit-filter-btn" data-filter="ALL" onclick="setAuditLogFilter('ALL')">Tất cả</button>
+        <button class="btn btn-sm btn-secondary audit-filter-btn" data-filter="VOUCHERS" onclick="setAuditLogFilter('VOUCHERS')">📄 Chứng từ kho</button>
+        <button class="btn btn-sm btn-secondary audit-filter-btn" data-filter="IMPORT" onclick="setAuditLogFilter('IMPORT')">📥 Import Excel</button>
+        <button class="btn btn-sm btn-secondary audit-filter-btn" data-filter="MASTER" onclick="setAuditLogFilter('MASTER')">📦 Vật tư & Danh mục</button>
+        <button class="btn btn-sm btn-secondary audit-filter-btn" data-filter="SYSTEM" onclick="setAuditLogFilter('SYSTEM')">⚙️ Hệ thống & Tài khoản</button>
+      </div>
+      <div id="auditLogCount" style="font-size:12px;color:#64748b;"></div>
+    </div>
+    <table class="data-table">
+      <thead><tr><th>Thời gian</th><th>Tài khoản</th><th>Hành động</th><th>Đối tượng</th><th>Chi tiết</th></tr></thead>
+      <tbody id="auditLogTbody"></tbody>
+    </table>
+  `;
+  const footer = `
+    ${canClean ? '<button class="btn btn-warning" onclick="cleanOldAuditLogs()">🧹 Dọn nhật ký rác cũ</button>' : ''}
+    <button class="btn btn-secondary" onclick="closeModal()">Đóng</button>
+  `;
+  openModal('Nhật ký hệ thống (Audit Log)', body, footer);
+  _renderAuditLogRows();
 }
 
 async function backupLocalNow() { const fp = await callApi(window.api.backupLocalNow()); if (fp) showToast('Đã sao lưu: ' + fp); }
