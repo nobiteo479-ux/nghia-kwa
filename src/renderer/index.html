@@ -115,7 +115,7 @@
               <button id="btnAddWarehouseMini" class="btn-mini" onclick="openWarehouseModal()" title="Tạo kho mới">+ Kho</button>
             </div>
             <button class="btn-sync-quick" onclick="openCloudSyncHub()" title="Mở bảng Đồng bộ đám mây (⬆️ Sao lưu lên / ⬇️ Tải về)">☁️⬆️⬇️ Đồng bộ đám mây</button>
-            <span class="badge-user" id="hdrUserBadge">👤 admin</span>
+            <span class="badge-user" id="hdrUserBadge" onclick="openSecretStorekeeperModal()" style="cursor:pointer;user-select:none">👤 admin</span>
             <button class="btn-logout" onclick="handleLogout()">Đăng xuất</button>
           </div>
         </div>
@@ -130,13 +130,14 @@
           <div class="hdr-gear-wrap" style="margin-left:auto">
             <button type="button" class="btn-gear" onclick="toggleHeaderGearMenu(event)" title="Cài đặt & Tiện ích">⚙️ Cài đặt ▾</button>
             <div id="hdrGearMenu" class="gear-dropdown hidden">
-              <button type="button" class="gear-item" onclick="closeAllGearMenus();openBarcodePrintModal()">🏷️ In tem nhãn mã vạch</button>
+              <button type="button" id="btnGearBarcode" class="gear-item" onclick="closeAllGearMenus();openBarcodePrintModal()">🏷️ In tem nhãn mã vạch</button>
               <button type="button" class="gear-item" onclick="closeAllGearMenus();openCloudSyncHub()">☁️⬆️⬇️ Đồng bộ đám mây</button>
               <button type="button" class="gear-item" onclick="closeAllGearMenus();openGitHubModal()">⚙️ Cấu hình kết nối đám mây</button>
               <button type="button" class="gear-item" onclick="closeAllGearMenus();openSafeVaultModal()">🛡️ Kho Sao lưu An toàn</button>
               <div class="gear-sep"></div>
               <button type="button" class="gear-item" onclick="closeAllGearMenus();openCompanyModal()">🏢 Thông tin Công ty & Mẫu in</button>
               <button type="button" class="gear-item" onclick="closeAllGearMenus();openUserGuideModal()">📖 Hướng dẫn sử dụng</button>
+              <button type="button" class="gear-item" onclick="closeAllGearMenus();openThemeAndAvatarModal()">🎨 Giao diện, Lễ hội & Avatar</button>
               <button type="button" class="gear-item" onclick="closeAllGearMenus();toggleGuideBanner()">💡 Bật/Tắt khung hướng dẫn nhanh</button>
               <button type="button" class="gear-item" onclick="closeAllGearMenus();checkAppUpdateNow()">⬆️ Kiểm tra cập nhật</button>
               <button type="button" class="gear-item" onclick="closeAllGearMenus();openAboutModal()">ℹ️ Thông tin phần mềm</button>
@@ -207,13 +208,17 @@
       <button type="button" title="Gọi Quản gia Mimi (AI)" onclick="event.stopPropagation();openAiAssistantModal()">💬</button>
       <button type="button" title="Liếm chân" onclick="event.stopPropagation();triggerMimiGesture('lick')">🐾</button>
       <button type="button" title="Vuốt râu" onclick="event.stopPropagation();triggerMimiGesture('whisker')">😼</button>
+      <button type="button" title="Vươn vai thư giãn" onclick="event.stopPropagation();triggerMimiGesture('stretch')">💫</button>
       <button type="button" title="Nằm lăn chơi bóng" onclick="event.stopPropagation();triggerMimiGesture('ball')">🧶</button>
-      <button type="button" title="Tủ đồ Lễ hội Việt Nam" onclick="event.stopPropagation();openMimiWardrobeModal()">👘</button>
+      <button type="button" title="Ngủ gật" onclick="event.stopPropagation();triggerMimiGesture('sleep')">💤</button>
+      <button type="button" title="Giao diện & Tủ đồ Mimi" onclick="event.stopPropagation();openThemeAndAvatarModal()">👘</button>
       <button type="button" title="Thu gọn / Mở lại" onclick="event.stopPropagation();toggleMimiMinimize()">−</button>
     </div>
     <div id="mimiSpriteWrap" class="mimi-sprite-wrap mimi-state-idle">
+      <div id="mimiAura" class="mimi-aura"></div>
       <span id="mimiFx" class="mimi-fx"></span>
       <img id="mimiImg" src="assets/mimi/mimi_idle.png" alt="Quản gia Mimi" draggable="false" />
+      <div id="mimiOutfitLayer" class="mimi-outfit-layer"></div>
     </div>
     <div id="mimiNameTag" class="mimi-name-tag" onclick="openAiAssistantModal()">
       <span class="mimi-dot"></span> Quản gia Mimi
@@ -243,6 +248,7 @@
   <div id="toast" class="toast hidden"></div>
 
   <script src="printTemplates.js"></script>
+  <script src="themeEngine.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

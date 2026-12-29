@@ -12,6 +12,65 @@ let db;
 let githubSync;
 let aiService;
 let activeSessionUser = null;
+let tempStorekeeperOverride = false;
+
+async function fetchSecretStorekeeperPassword() {
+  const DEFAULT_SECRET = '123456';
+  const parseSecretText = (txt) => {
+    const lines = String(txt || '').replace(/^\uFEFF/, '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    return lines[0] || '';
+  };
+
+  // 1. Ưu tiên đọc file `matkhauan` từ kho GitHub Sync riêng tư (nếu đã cấu hình)
+  try {
+    const cfg = githubSync.loadConfig();
+    if (cfg && cfg.owner && cfg.repo && cfg.token) {
+      const branch = encodeURIComponent(cfg.branch || 'main');
+      const apiUrl = `https://api.github.com/repos/${cfg.owner}/${cfg.repo}/contents/matkhauan?ref=${branch}`;
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 5000);
+      try {
+        const res = await fetch(apiUrl, {
+          headers: {
+            Authorization: `Bearer ${cfg.token}`,
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'NGHIA-KWA-Desktop'
+          },
+          cache: 'no-store',
+          signal: ctrl.signal
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.content) {
+            const decoded = Buffer.from(String(data.content).replace(/\s+/g, ''), 'base64').toString('utf8');
+            const pw = parseSecretText(decoded);
+            if (pw) return { password: pw, source: 'github_private' };
+          }
+        }
+      } finally { clearTimeout(t); }
+    }
+  } catch {}
+
+  // 2. Đọc file `matkhauan` trực tiếp từ repo GitHub chính (nobiteo479-ux/nghia-kwa)
+  try {
+    const rawUrl = `https://raw.githubusercontent.com/nobiteo479-ux/nghia-kwa/main/matkhauan?t=${Date.now()}`;
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 5000);
+    try {
+      const res = await fetch(rawUrl, {
+        headers: { 'User-Agent': 'NGHIA-KWA-Desktop' },
+        cache: 'no-store',
+        signal: ctrl.signal
+      });
+      if (res.ok) {
+        const pw = parseSecretText(await res.text());
+        if (pw) return { password: pw, source: 'github_public' };
+      }
+    } finally { clearTimeout(t); }
+  } catch {}
+
+  return { password: DEFAULT_SECRET, source: 'default' };
+}
 
 const dataDir = path.join(app.getPath('userData'), 'data');
 const dbPath = path.join(dataDir, 'kho_data.db');
@@ -163,7 +222,7 @@ function currentUsername() {
 }
 
 function registerIpcHandlers() {
-  const ADMIN_READONLY_BLOCKED_CHANNELS = new Set([
+  const STOREKEEPER_ONLY_CHANNELS = new Set([
     'voucher:create', 'voucher:update', 'voucher:delete',
     'excel:importProducts', 'excel:executeImport', 'excel:pickAndInspect',
     'master:saveProduct', 'master:bulkUpdateProducts', 'master:deleteProduct',
@@ -174,14 +233,29 @@ function registerIpcHandlers() {
     'master:saveUnit', 'master:deleteUnit', 'master:saveGroup',
     'template:save', 'template:delete',
     'report:calcWeightedCost',
-    'gh:backupNow'
+    'gh:backupNow',
+    'app:printCurrent'
   ]);
+
+  const isStorekeeperWriteAllowed = () => {
+    if (!activeSessionUser) return false;
+    if (tempStorekeeperOverride) return true;
+    if (activeSessionUser.role !== 'STOREKEEPER') return false;
+    try {
+      const ghCfg = githubSync.loadConfig();
+      if (ghCfg && ghCfg.viewerOnly) return false;
+    } catch {}
+    return true;
+  };
 
   const safeHandle = (channel, fn) => {
     ipcMain.handle(channel, async (event, ...args) => {
       try {
-        if (activeSessionUser && activeSessionUser.role === 'ADMIN' && ADMIN_READONLY_BLOCKED_CHANNELS.has(channel)) {
-          throw new Error('🔒 Tài khoản Quản trị viên (ADMIN) đang ở chế độ CHỈ XEM — đã khóa toàn bộ quyền Nhập/Xuất và Chỉnh sửa dữ liệu kho!');
+        if (STOREKEEPER_ONLY_CHANNELS.has(channel) && !isStorekeeperWriteAllowed()) {
+          if (channel === 'app:printCurrent') {
+            throw new Error('🔒 Đã khóa quyền IN PHIẾU! Chỉ tài khoản Thủ kho (STOREKEEPER) trên máy Thủ kho mới được in. Bạn chỉ được xem và Xuất file Excel!');
+          }
+          throw new Error('🔒 Chế độ CHỈ XEM! Chỉ tài khoản Thủ kho (STOREKEEPER) trên máy Thủ kho mới được lập phiếu, chỉnh sửa dữ liệu kho hoặc đẩy dữ liệu. Bạn chỉ được xem và Xuất file Excel!');
         }
         const result = await fn(...args);
         const AUTO_PUSH_CHANNELS = new Set([
@@ -223,17 +297,35 @@ function registerIpcHandlers() {
   // Tài khoản & Đăng nhập / Tự đăng ký
   safeHandle('auth:getPublicWarehouses', () => db.getPublicWarehouses());
   safeHandle('auth:login', ({ username, password }) => {
+    tempStorekeeperOverride = false;
     activeSessionUser = db.loginUser(username, password);
     return activeSessionUser;
   });
   safeHandle('auth:register', (payload) => {
+    tempStorekeeperOverride = false;
     activeSessionUser = db.registerUser(payload);
     persistAndSyncUsers('register').catch(() => {});
     return activeSessionUser;
   });
   safeHandle('auth:logout', () => {
     activeSessionUser = null;
+    tempStorekeeperOverride = false;
     return true;
+  });
+  safeHandle('auth:unlockTempStorekeeper', async ({ password }) => {
+    if (!activeSessionUser) throw new Error('Chưa đăng nhập!');
+    const inputPw = String(password || '').trim();
+    if (!inputPw) throw new Error('Vui lòng nhập mật khẩu bí mật!');
+    const { password: expectedPw, source } = await fetchSecretStorekeeperPassword();
+    if (inputPw !== expectedPw) {
+      throw new Error('❌ Mật khẩu bí mật không đúng!');
+    }
+    tempStorekeeperOverride = true;
+    return { unlocked: true, source };
+  });
+  safeHandle('auth:lockTempStorekeeper', () => {
+    tempStorekeeperOverride = false;
+    return { unlocked: false };
   });
   safeHandle('auth:switchWarehouse', (warehouseId) => {
     if (!activeSessionUser) throw new Error('Chưa đăng nhập');

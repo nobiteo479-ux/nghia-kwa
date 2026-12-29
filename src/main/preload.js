@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('api', {
   authLogin: (payload) => ipcRenderer.invoke('auth:login', payload),
   authRegister: (payload) => ipcRenderer.invoke('auth:register', payload),
   authLogout: () => ipcRenderer.invoke('auth:logout'),
+  authUnlockTempStorekeeper: (password) => ipcRenderer.invoke('auth:unlockTempStorekeeper', { password }),
+  authLockTempStorekeeper: () => ipcRenderer.invoke('auth:lockTempStorekeeper'),
   authSwitchWarehouse: (whId) => ipcRenderer.invoke('auth:switchWarehouse', whId),
   authListUsers: () => ipcRenderer.invoke('auth:listUsers'),
   authUpdateUser: (payload) => ipcRenderer.invoke('auth:updateUser', payload),

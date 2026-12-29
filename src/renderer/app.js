@@ -39,22 +39,101 @@ let state = {
   currentModule: 'home',
   company: null,
   master: null,
-  masterDirty: true
+  masterDirty: true,
+  viewerOnly: false,
+  tempStorekeeper: false
 };
 
+function isStorekeeperAllowed() {
+  if (!state.user) return false;
+  if (state.tempStorekeeper) return true;
+  return Boolean(state.user.role === 'STOREKEEPER' && !state.viewerOnly);
+}
+
+function openSecretStorekeeperModal() {
+  if (!state.user) return;
+  if (state.tempStorekeeper) {
+    openModal('Quyền Thủ kho tạm thời đang bật', `
+      <div style="font-size:13.5px;color:#0f172a;line-height:1.55">
+        Bạn đang sử dụng <b>quyền Thủ kho tạm thời</b> (được phép lập phiếu, chỉnh sửa và in phiếu).<br/>
+        Bấm nút bên dưới để khóa lại về chế độ Chỉ xem ngay lập tức.
+      </div>
+    `, `
+      <button type="button" class="btn btn-secondary" onclick="closeModal(true)">Giữ nguyên</button>
+      <button type="button" class="btn btn-danger" onclick="disableTempStorekeeperMode()">🔒 Tắt quyền Thủ kho tạm thời</button>
+    `);
+    return;
+  }
+  openModal('Nhập mật khẩu bí mật để dùng quyền thủ kho tạm thời', `
+    <div class="form-group">
+      <label for="secretSkPasswordInput">Nhập mật khẩu bí mật để dùng quyền thủ kho tạm thời</label>
+      <input type="password" id="secretSkPasswordInput" placeholder="Nhập mật khẩu bí mật..." autocomplete="off"
+        onkeydown="if(event.key==='Enter'){event.preventDefault();submitSecretStorekeeperPassword();}" />
+    </div>
+    <div id="secretSkErrBox" class="hidden" style="margin-top:8px;padding:8px 10px;border-radius:6px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:12.5px"></div>
+  `, `
+    <button type="button" class="btn btn-secondary" onclick="closeModal(true)">Hủy</button>
+    <button type="button" class="btn btn-primary" onclick="submitSecretStorekeeperPassword()">🔓 Mở khóa tạm thời</button>
+  `);
+  setTimeout(() => document.getElementById('secretSkPasswordInput')?.focus(), 60);
+}
+
+async function submitSecretStorekeeperPassword() {
+  const inp = document.getElementById('secretSkPasswordInput');
+  const errBox = document.getElementById('secretSkErrBox');
+  const pw = (inp?.value || '').trim();
+  if (!pw) {
+    if (errBox) { errBox.textContent = 'Vui lòng nhập mật khẩu bí mật!'; errBox.classList.remove('hidden'); }
+    return;
+  }
+  if (errBox) errBox.classList.add('hidden');
+  const res = await window.api.authUnlockTempStorekeeper(pw);
+  if (!res || !res.ok) {
+    if (errBox) { errBox.textContent = res?.error || '❌ Mật khẩu bí mật không đúng!'; errBox.classList.remove('hidden'); }
+    if (inp) { inp.value = ''; inp.focus(); }
+    return;
+  }
+  state.tempStorekeeper = true;
+  closeModal(true);
+  renderHeaderUserAndWarehouses();
+  await switchModule(state.currentModule);
+  showToast('🔑 Đã bật quyền Thủ kho tạm thời! Bấm lại vào tên của bạn hoặc đăng xuất để khóa lại.');
+}
+
+async function disableTempStorekeeperMode() {
+  await window.api.authLockTempStorekeeper();
+  state.tempStorekeeper = false;
+  closeModal(true);
+  renderHeaderUserAndWarehouses();
+  await switchModule(state.currentModule);
+  showToast('🔒 Đã tắt quyền Thủ kho tạm thời — quay lại chế độ Chỉ xem.');
+}
+
 function isAdminReadOnly() {
-  return Boolean(state.user && state.user.role === 'ADMIN');
+  return !isStorekeeperAllowed();
 }
 
 function guardAdminReadOnly() {
   if (!isAdminReadOnly()) return false;
-  showToast('🔒 Tài khoản Quản trị viên (ADMIN) đang ở chế độ CHỈ XEM — đã khóa toàn bộ quyền Nhập/Xuất & Chỉnh sửa!');
+  const reason = state.viewerOnly
+    ? 'Máy đang ở chế độ CHỈ TẢI VỀ (Máy Quản lý)'
+    : `Tài khoản (${state.user?.role || 'Chỉ xem'}) không phải Thủ kho`;
+  showToast(`🔒 ${reason} — đã khóa lập phiếu & chỉnh sửa, chỉ được xem và Xuất Excel!`);
+  return true;
+}
+
+function guardPrintOnlyStorekeeper() {
+  if (!isAdminReadOnly()) return false;
+  showToast('🔒 Đã khóa quyền IN PHIẾU — chỉ Thủ kho mới được in, bạn chỉ được xem và Xuất file Excel!');
   return true;
 }
 
 function adminReadOnlyBannerHtml() {
+  const modeLabel = state.viewerOnly
+    ? 'Máy Quản lý (Chỉ tải về)'
+    : `Tài khoản ${escHtml(state.user?.role || 'Chỉ xem')}`;
   return `<div style="margin-bottom:10px;padding:10px 12px;background:#eff6ff;border:1px solid #93c5fd;border-radius:6px;color:#1e3a8a;font-size:13px">
-    👁️ <b>Chế độ Quản trị viên (Chỉ xem):</b> Đã khóa toàn bộ chức năng Nhập kho, Xuất kho và Chỉnh sửa dữ liệu. Bạn chỉ có quyền xem báo cáo, tồn kho, in phiếu, xuất Excel và quản lý tài khoản / hệ thống.
+    👁️ <b>Chế độ Chỉ xem (${modeLabel}):</b> Đã khóa toàn bộ quyền Nhập kho, Xuất kho, Chỉnh sửa dữ liệu và <b>In phiếu</b>. Bạn chỉ được xem báo cáo, tồn kho và <b>Xuất file Excel</b>.
   </div>`;
 }
 
@@ -208,11 +287,12 @@ async function handleRegister(e) {
 async function applyViewerSyncHeaderUI() {
   try {
     const cfg = await callApi(window.api.ghLoadConfig());
+    state.viewerOnly = Boolean(cfg && cfg.viewerOnly);
     const btn = document.querySelector('.btn-sync-quick');
     if (btn) {
       if (cfg.viewerOnly) {
         btn.textContent = '☁️⬇️ Đồng bộ đám mây (Chỉ tải về)';
-        btn.title = 'Chế độ Máy Quản lý (Chỉ xem): chỉ tải dữ liệu mới nhất từ đám mây về (đã khóa đẩy ngược)';
+        btn.title = 'Chế độ Máy Quản lý (Chỉ xem): chỉ tải dữ liệu mới nhất từ đám mây về (đã khóa lập phiếu, in ấn & đẩy ngược)';
       } else {
         btn.textContent = '☁️⬆️⬇️ Đồng bộ đám mây';
         btn.title = 'Mở bảng Đồng bộ đám mây (⬆️ Sao lưu lên / ⬇️ Tải về)';
@@ -220,19 +300,22 @@ async function applyViewerSyncHeaderUI() {
     }
     return cfg;
   } catch {
+    state.viewerOnly = false;
     return { viewerOnly: false };
   }
 }
 
 async function enterApp(user) {
   state.user = user;
+  state.tempStorekeeper = false;
   state.activeWarehouseId = user.default_warehouse_id || user.warehouses[0]?.id || null;
   state.masterDirty = true;
   document.getElementById('authScreen').classList.add('hidden');
   document.getElementById('appShell').classList.remove('hidden');
-  renderHeaderUserAndWarehouses();
   const ghCfg = await applyViewerSyncHeaderUI();
+  renderHeaderUserAndWarehouses();
   await switchModule('home');
+  if (window.ThemeEngine) window.ThemeEngine.applyAppTheme(false);
   initMimiPet();
   checkRemoteAppLock(false);
   if (ghCfg?.viewerOnly && ghCfg.owner && ghCfg.repo && ghCfg.token) {
@@ -252,6 +335,7 @@ async function enterApp(user) {
 async function handleLogout() {
   await callApi(window.api.authLogout());
   state.user = null;
+  state.tempStorekeeper = false;
   hideMimiPet();
   document.getElementById('appShell').classList.add('hidden');
   document.getElementById('authScreen').classList.remove('hidden');
@@ -261,10 +345,19 @@ async function handleLogout() {
 function renderHeaderUserAndWarehouses() {
   const u = state.user;
   const ro = isAdminReadOnly();
-  document.getElementById('hdrUserBadge').textContent = ro
-    ? `👁️ ${u.full_name} (ADMIN - Chỉ xem)`
-    : `👤 ${u.full_name} (${u.role})`;
-  ['btnAddWarehouseMini', 'btnQuickPN', 'btnQuickPX', 'btnQuickCK', 'btnQuickCM'].forEach((id) => {
+  const badgeText = state.tempStorekeeper
+    ? `🔑 ${u.full_name} (Thủ kho tạm thời)`
+    : (ro
+      ? (state.viewerOnly ? `👁️ ${u.full_name} (Chỉ xem - Máy Quản lý)` : `👁️ ${u.full_name} (${u.role} - Chỉ xem)`)
+      : `👤 ${u.full_name} (Thủ kho)`);
+  const badgeEl = document.getElementById('hdrUserBadge');
+  if (badgeEl) {
+    const avUrl = window.ThemeEngine?.getUserAvatarUrl(u.username);
+    badgeEl.innerHTML = avUrl
+      ? `<img src="${avUrl}" class="user-avatar-img" alt="Avatar"/><span>${escHtml(badgeText.replace(/^[👁️👤🔑]\s*/, ''))}</span>`
+      : escHtml(badgeText);
+  }
+  ['btnAddWarehouseMini', 'btnQuickPN', 'btnQuickPX', 'btnQuickCK', 'btnQuickCM', 'btnGearBarcode'].forEach((id) => {
     const el = document.getElementById(id);
     if (el) el.classList.toggle('hidden', ro);
   });
@@ -421,7 +514,7 @@ function renderCatalog(ws) {
         <button class="report-link" onclick="openUnitsList()">Danh mục Đơn vị tính</button>
         <button class="report-link" onclick="openLocationsList()">Danh mục Vị trí kho</button>
         ${!ro ? '<button class="report-link" onclick="openRenameCodeModal()">Đổi mã Hàng hóa</button>' : ''}
-        <button class="report-link" onclick="openBarcodePrintModal()">🏷️ In tem nhãn Barcode vật tư</button>
+        ${!ro ? `<button class="report-link" onclick="openBarcodePrintModal()">🏷️ In tem nhãn Barcode vật tư</button>` : ''}
         ${!ro ? '<button class="report-link" onclick="importProductsExcel()">Import Hàng hóa từ Excel</button>' : ''}
       </div>
     </div>
@@ -663,7 +756,7 @@ function openVoucherModal(type, prefill = null) {
   const modalTitle = editingVoucherId
     ? `✏️ Sửa ${titles[type] || 'Chứng từ'} — ${prefill.voucher_no || ''}`
     : (titles[type] || 'Lập chứng từ');
-  draftItems = prefill ? JSON.parse(JSON.stringify(prefill.items)).map((it) => {
+  draftItems = (prefill && Array.isArray(prefill.items) && prefill.items.length) ? JSON.parse(JSON.stringify(prefill.items)).map((it) => {
     const p = (state.master.products || []).find((x) => Number(x.id) === Number(it.product_id));
     return {
       ...it,
@@ -1531,7 +1624,13 @@ function applyDatePreset(fromId, toId, preset, onDone) {
   if (typeof onDone === 'function') onDone();
 }
 
-async function openVoucherList(type, title) {
+async function openVoucherList(type = '', title = '') {
+  const defaultTitles = {
+    PN: 'Bảng kê Phiếu nhập kho', PX: 'Bảng kê Phiếu xuất kho', CK: 'Bảng kê Phiếu chuyển kho',
+    CM: 'Bảng kê Chuyển kho chuyển mã', KK: 'Bảng kê Kiểm kê kho', MH: 'Bảng kê Hóa đơn mua hàng',
+    DK: 'Bảng kê Tồn kho đầu kỳ'
+  };
+  title = title || defaultTitles[type] || 'Tất cả Chứng từ kho';
   const safeTitle = escHtml(title).replace(/'/g, "\\'");
   openModal(title, `
     <div class="filter-bar">
@@ -1571,7 +1670,7 @@ async function loadVoucherListData(type, title) {
           <td>${v.partner_name || ''}</td><td>${v.note || ''}</td>
           <td class="num">${canCost ? fmtMoney(v.total_amount) : '***'}</td>
           <td style="white-space:nowrap">
-            <button class="btn btn-primary" style="padding:3px 7px" onclick="pushModalBack(() => openVoucherList('${type}', '${escHtml(title).replace(/'/g, "\\'")}'));openPrintPreviewModal(${v.id})" title="Chọn mẫu in & Xem trước">🖨️ In</button>
+            <button class="btn btn-primary" style="padding:3px 7px" onclick="pushModalBack(() => openVoucherList('${type}', '${escHtml(title).replace(/'/g, "\\'")}'));openPrintPreviewModal(${v.id})" title="${isAdminReadOnly() ? 'Xem chi tiết phiếu (Chỉ xem)' : 'Chọn mẫu in & Xem trước'}">${isAdminReadOnly() ? '👁️ Xem' : '🖨️ In'}</button>
             ${!isAdminReadOnly() ? `
             <button class="btn btn-success" style="padding:3px 7px" onclick="pushModalBack(() => openVoucherList('${type}', '${escHtml(title).replace(/'/g, "\\'")}'));editVoucherUI(${v.id})" title="Mở lại phiếu để sửa vật tư, số lượng, đơn giá">✏️ Sửa</button>
             <button class="btn btn-secondary" style="padding:3px 7px" onclick="pushModalBack(() => openVoucherList('${type}', '${escHtml(title).replace(/'/g, "\\'")}'));duplicateVoucher(${v.id})" title="Nhân bản phiếu này">📋 Copy</button>
@@ -1633,27 +1732,38 @@ let printEditEnabled = true;
 
 async function openPrintPreviewModal(voucherId) {
   currentPrintVoucherData = await callApi(window.api.getVoucherDetail(voucherId));
-  printEditEnabled = true;
+  const ro = isAdminReadOnly();
+  printEditEnabled = !ro;
   const defTpl = state.company?.default_print_template || 'A4_FULL';
-  openModal(`Xem trước & Chỉnh sửa trước khi in — ${currentPrintVoucherData.header.voucher_no}`, `
-    <div class="filter-bar">
-      <div class="form-group" style="flex:1">
-        <label>Chọn kiểu mẫu in</label>
-        <select id="printTplSelect" onchange="updatePrintPreview()">
-          <option value="A4_FULL" ${defTpl === 'A4_FULL' ? 'selected' : ''}>1. Khổ A4 Chuẩn Kế toán (TT133 — Có giá & đọc số tiền bằng chữ)</option>
-          <option value="A5_COMPACT" ${defTpl === 'A5_COMPACT' ? 'selected' : ''}>2. Khổ A5 Gọn (Tiết kiệm giấy — Đầy đủ chữ ký)</option>
-          <option value="TECH_NO_PRICE" ${defTpl === 'TECH_NO_PRICE' ? 'selected' : ''}>3. Phiếu Giao nhận Đội Kỹ thuật (Ẩn đơn giá & thành tiền)</option>
-          <option value="K80_THERMAL" ${defTpl === 'K80_THERMAL' ? 'selected' : ''}>4. Bill nhiệt K80 (80mm — In nhanh tại quầy kho)</option>
-        </select>
+  openModal(ro
+    ? `Xem chi tiết phiếu (Chỉ xem) — ${currentPrintVoucherData.header.voucher_no}`
+    : `Xem trước & Chỉnh sửa trước khi in — ${currentPrintVoucherData.header.voucher_no}`, `
+    ${ro ? `
+      <div style="margin-bottom:8px;padding:8px 12px;background:#eff6ff;border:1px solid #93c5fd;border-radius:6px;color:#1e3a8a;font-size:12.5px">
+        👁️ <b>Chế độ Chỉ xem:</b> Đã khóa quyền chỉnh sửa và <b>In phiếu</b> (chỉ Thủ kho mới được in). Bạn có thể xem chi tiết phiếu hoặc quay lại bảng kê để <b>Xuất Excel</b>.
       </div>
-      <button id="btnTogglePrintEdit" class="btn btn-success" onclick="togglePrintEditMode()">✏️ Đang bật sửa trực tiếp</button>
-      <button class="btn btn-secondary" onclick="updatePrintPreview()" title="Đặt lại nội dung gốc của phiếu">🔄 Khôi phục gốc</button>
-      <button class="btn btn-primary" onclick="executePrintNow()">🖨️ In ngay</button>
-    </div>
-    <div class="print-edit-hint" style="padding:5px 10px;font-size:12px">Bấm trực tiếp vào nội dung trên phiếu để chỉnh sửa trước khi in.</div>
-    <div id="printPreviewBox" class="print-preview-frame editable-mode" contenteditable="true" spellcheck="false"></div>
+      <select id="printTplSelect" class="hidden"><option value="${defTpl}" selected></option></select>
+      <div id="printPreviewBox" class="print-preview-frame" contenteditable="false" spellcheck="false"></div>
+    ` : `
+      <div class="filter-bar">
+        <div class="form-group" style="flex:1">
+          <label>Chọn kiểu mẫu in</label>
+          <select id="printTplSelect" onchange="updatePrintPreview()">
+            <option value="A4_FULL" ${defTpl === 'A4_FULL' ? 'selected' : ''}>1. Khổ A4 Chuẩn Kế toán (TT133 — Có giá & đọc số tiền bằng chữ)</option>
+            <option value="A5_COMPACT" ${defTpl === 'A5_COMPACT' ? 'selected' : ''}>2. Khổ A5 Gọn (Tiết kiệm giấy — Đầy đủ chữ ký)</option>
+            <option value="TECH_NO_PRICE" ${defTpl === 'TECH_NO_PRICE' ? 'selected' : ''}>3. Phiếu Giao nhận Đội Kỹ thuật (Ẩn đơn giá & thành tiền)</option>
+            <option value="K80_THERMAL" ${defTpl === 'K80_THERMAL' ? 'selected' : ''}>4. Bill nhiệt K80 (80mm — In nhanh tại quầy kho)</option>
+          </select>
+        </div>
+        <button id="btnTogglePrintEdit" class="btn btn-success" onclick="togglePrintEditMode()">✏️ Đang bật sửa trực tiếp</button>
+        <button class="btn btn-secondary" onclick="updatePrintPreview()" title="Đặt lại nội dung gốc của phiếu">🔄 Khôi phục gốc</button>
+        <button class="btn btn-primary" onclick="executePrintNow()">🖨️ In ngay</button>
+      </div>
+      <div class="print-edit-hint" style="padding:5px 10px;font-size:12px">Bấm trực tiếp vào nội dung trên phiếu để chỉnh sửa trước khi in.</div>
+      <div id="printPreviewBox" class="print-preview-frame editable-mode" contenteditable="true" spellcheck="false"></div>
+    `}
   `, `
-    ${!isAdminReadOnly() ? `<button class="btn btn-primary" style="background:#d97706" onclick="editVoucherUI(${voucherId})">⬅️ Quay lại sửa phiếu (Vật tư / SL / Giá)</button>` : ''}
+    ${!ro ? `<button class="btn btn-primary" style="background:#d97706" onclick="editVoucherUI(${voucherId})">⬅️ Quay lại sửa phiếu (Vật tư / SL / Giá)</button>` : ''}
     <button class="btn btn-secondary" onclick="closeModal()">Đóng</button>
   `);
   updatePrintPreview();
@@ -1686,6 +1796,7 @@ function updatePrintPreview() {
 }
 
 async function executePrintNow() {
+  if (guardPrintOnlyStorekeeper()) return;
   const box = document.getElementById('printPreviewBox');
   if (box) {
     document.getElementById('printArea').innerHTML = box.innerHTML;
@@ -1694,6 +1805,7 @@ async function executePrintNow() {
 }
 
 function openBarcodePrintModal() {
+  if (guardPrintOnlyStorekeeper()) return;
   const html = window.PrintTemplates.renderBarcodeLabelsHTML(state.master.products.slice(0, 30), state.company.name);
   document.getElementById('printArea').innerHTML = html;
   openModal('In tem nhãn mã vạch vật tư (30 mã đầu tiên)', `
@@ -1730,7 +1842,7 @@ async function openNXTReport() {
       <div class="form-group"><label>Kho</label><select id="rWh" onchange="loadNXTData()">${whOpts}</select></div>
       <button class="btn btn-primary" onclick="loadNXTData()">Xem báo cáo</button>
       <button class="btn btn-success" onclick="exportLastReport()">📥 Xuất Excel</button>
-      <button class="btn btn-secondary" onclick="printCurrentTable('BÁO CÁO TỔNG HỢP NHẬP - XUẤT - TỒN', 'nxtTableWrap')">🖨️ In A4</button>
+      ${!isAdminReadOnly() ? `<button class="btn btn-secondary" onclick="printCurrentTable('BÁO CÁO TỔNG HỢP NHẬP - XUẤT - TỒN', 'nxtTableWrap')">🖨️ In A4</button>` : ''}
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:-4px 0 8px">
       <button type="button" class="btn-mini" onclick="applyDatePreset('rFrom','rTo','TODAY', loadNXTData)">Hôm nay</button>
@@ -1807,6 +1919,7 @@ function renderNXTTable() {
 }
 
 function printCurrentTable(title, wrapId) {
+  if (guardPrintOnlyStorekeeper()) return;
   const tableHtml = document.getElementById(wrapId).innerHTML;
   document.getElementById('printArea').innerHTML = `
     <div class="tpl-a4">
@@ -1863,7 +1976,7 @@ async function openStockCardModal() {
       <div class="form-group"><label>Đến ngày</label><input type="date" id="scTo" value="${todayISO()}" /></div>
       <button type="button" class="btn btn-primary" onclick="loadStockCardData()">Xem 1 thẻ</button>
       <button type="button" class="btn btn-success" style="background:#0f766e;border-color:#0f766e" onclick="loadAllStockCards()">📋 Xem tất cả thẻ</button>
-      <button type="button" class="btn btn-secondary" onclick="printCurrentTable('THẺ KHO CHI TIẾT VẬT TƯ', 'scTableWrap')">🖨️ In thẻ đang xem</button>
+      ${!isAdminReadOnly() ? `<button type="button" class="btn btn-secondary" onclick="printCurrentTable('THẺ KHO CHI TIẾT VẬT TƯ', 'scTableWrap')">🖨️ In thẻ đang xem</button>` : ''}
     </div>
     <div id="scBatchToolbar" class="hidden" style="margin:6px 0 8px;padding:7px 10px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -1877,7 +1990,7 @@ async function openStockCardModal() {
       </div>
       <div style="display:flex;align-items:center;gap:8px">
         <span id="scSelectedCount" style="font-size:12.5px;font-weight:700;color:#0369a1">Đã chọn: 0 thẻ</span>
-        <button type="button" class="btn btn-primary" style="padding:5px 12px;font-size:12.5px" onclick="printSelectedStockCards()">🖨️ In các thẻ đã chọn</button>
+        ${!isAdminReadOnly() ? `<button type="button" class="btn btn-primary" style="padding:5px 12px;font-size:12.5px" onclick="printSelectedStockCards()">🖨️ In các thẻ đã chọn</button>` : ''}
       </div>
     </div>
     <div id="scTableWrap" style="color:#64748b;font-size:13px;padding:12px 4px">Gõ tên vật tư để xem 1 thẻ kho, hoặc bấm <b>📋 Xem tất cả thẻ</b> để xem và chọn in nhiều thẻ cùng lúc.</div>
@@ -1993,6 +2106,7 @@ function renderAllStockCardsUI() {
 }
 
 function printSelectedStockCards() {
+  if (guardPrintOnlyStorekeeper()) return;
   const chosen = cachedBatchStockCards.filter((c) => selectedStockCardIds.has(Number(c.product.id)));
   if (!chosen.length) {
     return appAlert('Vui lòng tick chọn ít nhất 1 thẻ kho để in!');
@@ -2055,7 +2169,7 @@ async function openYearEndStockCheckModal() {
         <input id="yeSearch" placeholder="Gõ mã hoặc tên vật tư..." oninput="renderYearEndAuditTable()" />
       </div>
       <button type="button" class="btn btn-success" style="background:#0f766e;border-color:#0f766e" onclick="exportYearEndAuditExcel()">📥 Xuất Excel</button>
-      <button type="button" class="btn btn-secondary" onclick="printYearEndAuditSheet()">🖨️ In Biên bản</button>
+      ${!isAdminReadOnly() ? `<button type="button" class="btn btn-secondary" onclick="printYearEndAuditSheet()">🖨️ In Biên bản</button>` : ''}
       ${!isAdminReadOnly() ? `<button type="button" class="btn btn-primary" onclick="createKKVoucherFromYearEndAudit()">✅ Lập phiếu điều chỉnh</button>` : ''}
     </div>
 
@@ -2330,6 +2444,7 @@ async function exportYearEndAuditExcel() {
 }
 
 function printYearEndAuditSheet() {
+  if (guardPrintOnlyStorekeeper()) return;
   const checkedRows = yearEndAuditRows.filter((r) => r.actual_str !== '');
   if (!checkedRows.length) return appAlert('Bạn chưa nhập số liệu thực tế cho vật tư nào để in biên bản!');
   const dStr = document.getElementById('yeDate')?.value || todayISO();
@@ -3590,7 +3705,7 @@ async function saveGitHubCfg() {
   await callApi(window.api.ghSaveConfig(cfg));
   await applyViewerSyncHeaderUI();
   closeModal();
-  showToast(cfg.viewerOnly ? 'Đã bật Chế độ Máy Quản lý (Chỉ xem)!' : 'Đã lưu cấu hình GitHub Sync!');
+  await applyViewerSyncHeaderUI(); renderHeaderUserAndWarehouses(); await switchModule(state.currentModule); showToast(cfg.viewerOnly ? 'Đã bật Chế độ Máy Quản lý (Chỉ xem & Xuất Excel)!' : 'Đã lưu cấu hình GitHub Sync!');
 }
 async function openCloudSyncHub() {
   const cfg = await callApi(window.api.ghLoadConfig());
@@ -3792,6 +3907,7 @@ window.addEventListener('keydown', (e) => {
   if (!state.user) return;
   if (e.key === 'Escape') { if (!document.getElementById('multiPickOverlay')?.classList.contains('hidden')) { closeMultiPickModal(); return; } closeModal(); return; }
   if (e.ctrlKey && e.key.toLowerCase() === 'k') { e.preventDefault(); openQuickSearch(); return; }
+  if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === 'p') { if (guardPrintOnlyStorekeeper()) { e.preventDefault(); return; } }
   if (e.key === 'F2') { e.preventDefault(); openVoucherModal('PN'); }
   else if (e.key === 'F3') { e.preventDefault(); openVoucherModal('PX'); }
   else if (e.key === 'F4') { e.preventDefault(); openVoucherModal('CK'); }
@@ -4037,6 +4153,8 @@ function formatAiChatText(raw) {
 }
 
 async function openAiAssistantModal(tab = null, silent = false) {
+  wakeMimiFromSleepIfNeeded(false);
+  resetMimiSleepTimer();
   const cfg = await callApi(window.api.aiLoadConfig());
   if (tab) aiCurrentTab = tab;
   else if (!cfg.apiKey) aiCurrentTab = 'settings';
@@ -4148,6 +4266,7 @@ function askAiQuick(q) {
 }
 
 async function sendAiQuestionUI() {
+  resetMimiSleepTimer();
   const inp = document.getElementById('aiQuestionInput');
   const q = inp?.value?.trim();
   if (!q) return;
@@ -4160,100 +4279,125 @@ async function sendAiQuestionUI() {
     const res = await callApi(window.api.aiAsk({ warehouseId: state.activeWarehouseId || null, question: q }));
     aiChatHistory.push({ role: 'ai', text: res.answer, model: res.modelUsed, action: res.action || null });
     setMimiState('excited', res.action ? `Dạ, Quản gia Mimi mở ngay: ${res.action.label}! ⚡` : 'Quản gia Mimi tra xong rồi ạ! 🐱✨');
-    if (res.action && res.autoExecute !== false) {
-      const pendingAct = res.action;
-      setTimeout(() => executeMimiAction(pendingAct), 650);
-    }
-  } catch {
-    aiChatHistory.pop();
-  } finally {
-    openAiAssistantModal('chat', true);
+    let pendingAct = (res.action && res.autoExecute !== false) ? res.action : null;
+    await openAiAssistantModal('chat', true);
     const box = document.getElementById('aiChatBox');
     if (box) box.scrollTop = box.scrollHeight;
+    if (pendingAct) {
+      setTimeout(() => executeMimiAction(pendingAct), 550);
+    }
+    return;
+  } catch {
+    aiChatHistory.pop();
+    await openAiAssistantModal('chat', true);
   }
 }
 
 
 function executeMimiActionByHistory(idx) {
-  const item = aiChatHistory[idx];
-  if (item && item.action) executeMimiAction(item.action);
+  const item = aiChatHistory[Number(idx)];
+  if (!item || !item.action) {
+    showToast('Không tìm thấy lệnh mở nhanh tương ứng.');
+    return;
+  }
+  executeMimiAction(item.action);
 }
 
-function executeMimiAction(action) {
+async function executeMimiAction(action) {
   if (!action || !action.type) return;
+  const actType = String(action.type).trim().toUpperCase();
   clearModalBackStack();
-  switch (action.type) {
-    case 'OPEN_VOUCHER': {
-      const items = (action.items || []).map((it) => ({
-        product_id: it.product_id,
-        to_product_id: it.product_id,
-        unit_id: it.unit_id,
-        conversion_rate: 1,
-        qty_input: it.qty,
-        to_qty_base: it.qty,
-        unit_price: it.unit_price,
-        location_id: '',
-        _touched: true
-      }));
-      const prefill = items.length || action.partner_id || action.note
-        ? {
-            warehouse_id: state.activeWarehouseId || state.master?.warehouses?.[0]?.id,
-            partner_id: action.partner_id || '',
-            note: action.note || 'Lập nhanh bởi Quản gia Mimi',
-            items: items.length ? items : undefined
-          }
-        : null;
-      openVoucherModal(action.voucher_type || 'PX', prefill);
-      showToast(`🐱 Quản gia Mimi đã mở ${action.label || 'màn hình lập phiếu'}!`);
-      break;
+  try {
+    switch (actType) {
+      case 'OPEN_VOUCHER': {
+        if (guardAdminReadOnly()) return;
+        const items = (action.items || []).map((it) => ({
+          product_id: it.product_id,
+          to_product_id: it.product_id,
+          unit_id: it.unit_id,
+          conversion_rate: 1,
+          qty_input: it.qty,
+          to_qty_base: it.qty,
+          unit_price: it.unit_price,
+          location_id: '',
+          _touched: true
+        }));
+        const prefill = items.length || action.partner_id || action.note
+          ? {
+              warehouse_id: state.activeWarehouseId || state.master?.warehouses?.[0]?.id,
+              partner_id: action.partner_id || '',
+              note: action.note || 'Lập nhanh bởi Quản gia Mimi',
+              items
+            }
+          : null;
+        openVoucherModal(action.voucher_type || 'PX', prefill);
+        showToast(`🐱 Quản gia Mimi đã mở ${action.label || 'màn hình lập phiếu'}!`);
+        break;
+      }
+      case 'OPEN_NXT_REPORT':
+        await openNXTReport();
+        showToast('🐱 Quản gia Mimi đã mở Báo cáo Tổng hợp Nhập – Xuất – Tồn!');
+        break;
+      case 'OPEN_LOW_STOCK':
+        await openMinMaxReport('UNDER');
+        showToast('🐱 Quản gia Mimi đã mở Báo cáo vật tư dưới tồn tối thiểu!');
+        break;
+      case 'OPEN_OVER_STOCK':
+        await openMinMaxReport('OVER');
+        showToast('🐱 Quản gia Mimi đã mở Báo cáo vật tư vượt tồn tối đa!');
+        break;
+      case 'OPEN_VOUCHER_LIST':
+        await openVoucherList(action.voucher_type || '', action.label || '');
+        showToast('🐱 Quản gia Mimi đã mở Danh sách chứng từ!');
+        break;
+      case 'OPEN_PRODUCTS':
+        openProductsList();
+        showToast('🐱 Quản gia Mimi đã mở Danh mục hàng hóa!');
+        break;
+      case 'OPEN_PARTNERS': {
+        const pt = String(action.partner_type || '').toUpperCase();
+        const mappedPt = (pt === 'SUPPLIER' || pt === 'NCC') ? 'NCC' : 'BO_PHAN';
+        openPartnersList(mappedPt);
+        showToast('🐱 Quản gia Mimi đã mở Danh mục đối tượng!');
+        break;
+      }
+      case 'OPEN_CLOUD_SYNC':
+        await openCloudSyncHub();
+        showToast('🐱 Quản gia Mimi đã mở Đồng bộ đám mây!');
+        break;
+      case 'OPEN_SAFE_VAULT':
+        await openSafeVaultModal();
+        showToast('🐱 Quản gia Mimi đã mở Kho Sao lưu An toàn!');
+        break;
+      case 'OPEN_QUICK_SEARCH':
+        openQuickSearch();
+        break;
+      case 'OPEN_STOCK_CARD':
+        openStockCardModal();
+        break;
+      case 'OPEN_YEAR_END_AUDIT':
+        openYearEndStockCheckModal();
+        break;
+      case 'OPEN_THEME_SETTINGS':
+        openThemeAndAvatarModal();
+        break;
+      case 'OPEN_BARCODE':
+        openBarcodePrintModal();
+        break;
+      case 'OPEN_EXCEL_IMPORT':
+        if (guardAdminReadOnly()) return;
+        closeModal(true);
+        importProductsExcel();
+        break;
+      case 'OPEN_COMPANY_INFO':
+        openCompanyInfoOnlyModal();
+        break;
+      default:
+        showToast(`⚠️ Lệnh mở nhanh chưa hỗ trợ: ${actType}`);
+        break;
     }
-    case 'OPEN_NXT_REPORT':
-      openNXTReport();
-      showToast('🐱 Quản gia Mimi đã mở Báo cáo Tổng hợp Nhập – Xuất – Tồn!');
-      break;
-    case 'OPEN_LOW_STOCK':
-      openMinMaxReport('UNDER');
-      showToast('🐱 Quản gia Mimi đã mở Báo cáo vật tư dưới tồn tối thiểu!');
-      break;
-    case 'OPEN_OVER_STOCK':
-      openMinMaxReport('OVER');
-      showToast('🐱 Quản gia Mimi đã mở Báo cáo vật tư vượt tồn tối đa!');
-      break;
-    case 'OPEN_VOUCHER_LIST':
-      openVoucherList(action.voucher_type || '');
-      showToast('🐱 Quản gia Mimi đã mở Danh sách chứng từ!');
-      break;
-    case 'OPEN_PRODUCTS':
-      openProductsList();
-      showToast('🐱 Quản gia Mimi đã mở Danh mục hàng hóa!');
-      break;
-    case 'OPEN_PARTNERS':
-      openPartnersList(action.partner_type || 'DEPARTMENT');
-      showToast('🐱 Quản gia Mimi đã mở Danh mục đối tượng!');
-      break;
-    case 'OPEN_CLOUD_SYNC':
-      openCloudSyncHub();
-      showToast('🐱 Quản gia Mimi đã mở Đồng bộ đám mây!');
-      break;
-    case 'OPEN_SAFE_VAULT':
-      openSafeVaultModal();
-      showToast('🐱 Quản gia Mimi đã mở Kho Sao lưu An toàn!');
-      break;
-    case 'OPEN_QUICK_SEARCH':
-      openQuickSearch();
-      break;
-    case 'OPEN_BARCODE':
-      openBarcodePrintModal();
-      break;
-    case 'OPEN_EXCEL_IMPORT':
-      closeModal(true);
-      importProductsExcel();
-      break;
-    case 'OPEN_COMPANY_INFO':
-      openCompanyInfoOnlyModal();
-      break;
-    default:
-      break;
+  } catch (err) {
+    showToast(`⚠️ Không mở được chức năng: ${err?.message || err}`);
   }
 }
 
@@ -4584,32 +4728,82 @@ const MIMI_FX = {
   lick: '🐾',
   whisker: '✨',
   ball: '🧶',
+  stretch: '💫',
+  sleep: '💤',
   excited: '💛',
   thinking: '🔍'
 };
 
+const MIMI_AURA_COLORS = {
+  default: 'transparent',
+  tet: 'radial-gradient(circle, rgba(251,191,36,0.7), rgba(220,38,38,0.25))',
+  spring: 'radial-gradient(circle, rgba(244,114,182,0.65), rgba(20,184,166,0.2))',
+  summer: 'radial-gradient(circle, rgba(250,204,21,0.65), rgba(56,189,248,0.25))',
+  autumn: 'radial-gradient(circle, rgba(245,158,11,0.65), rgba(180,83,9,0.2))',
+  winter: 'radial-gradient(circle, rgba(147,197,253,0.7), rgba(37,99,235,0.2))',
+  midautumn: 'radial-gradient(circle, rgba(253,224,71,0.75), rgba(67,56,202,0.25))',
+  noel: 'radial-gradient(circle, rgba(239,68,68,0.55), rgba(22,163,74,0.3))',
+  national: 'radial-gradient(circle, rgba(250,204,21,0.7), rgba(220,38,38,0.3))'
+};
+
 const MIMI_LINES = {
   idle: [
-    'Quản gia Mimi đang canh kho đây ạ! 🐱',
-    'Cần tra tồn kho hay lập phiếu từ Zalo cứ bấm em nha!',
-    'Meo~ Chúc bạn làm việc thật nhẹ nhàng nhé!'
+    'Kho sạch, số đẹp, tâm hồn thanh thản — châm ngôn sống của Mèo Thủ Kho! 😼',
+    'Đố bạn biết trong kho có bao nhiêu cái co PVC? Không nhớ thì bấm hỏi Mimi liền nha! 🧮',
+    'Mimi có 4 chân nên chạy kiểm kho nhanh gấp đôi người thường đó nha~ 🐾',
+    'Nghe đồn ai hay kiểm tra tồn kho đều đặn là cuối năm kiểm kê không bao giờ lệch 1 cái! ✅',
+    'Nước chảy đều thì dân vui, vật tư đủ thì đội thi công cười tươi! 💧😄',
+    'Bấm em một cái đi, ngồi im một mình Mimi buồn lắm đó~ 🐱',
+    'Làm việc nhớ ngồi thẳng lưng và uống ngụm nước nha, Mimi nhắc nhẹ đó! 🥤'
   ],
   lick: [
-    'Đang liếm chân sạch sẽ chờ lệnh đây~ 🐾',
-    'Rảnh quá liếm chân tí cho thơm tho~ 🐾',
-    'Mèo thủ kho là chân phải sạch bong kin kít! 🐾'
+    'Chân phải sạch bong kin kít thì bấm bàn phím mới không bị gõ nhầm số 0! 🐾',
+    'Đang spa bộ móng chuẩn 5 sao để lát nữa ký duyệt hồ sơ cho đẹp~ 💅🐱',
+    'Liếm chân xong là thơm mùi xà phòng, mời bạn tiếp tục nhập xuất kho ạ! 🫧',
+    'Mèo chuyên nghiệp: sáng kiểm kho, trưa liếm chân, chiều chốt sổ! 🐾'
   ],
   whisker: [
-    'Vuốt râu chỉnh vest cho bảnh trai nào~ 😼',
-    'Thủ kho chuyên nghiệp là râu phải thẳng tắp! ✨',
-    'Vuốt râu suy ngẫm xem hôm nay xuất mấy phiếu nào~ ✨'
+    'Vuốt râu chỉnh vest cho bảnh, lỡ sếp đi ngang nhìn thấy còn khen! 👔😼',
+    'Râu Mimi là radar đó, hễ vật tư nào sắp hết là râu rung liền! 📡✨',
+    'Đang vuốt râu suy nghĩ xem hôm nay đội thi công có mượn thêm đồng hồ nước không~ 🤔',
+    'Thủ kho đẳng cấp là râu phải thẳng tắp như hàng cột Excel! 📊😼'
   ],
   ball: [
-    'Lăn chơi cuộn len tí, cần tra kho cứ gọi em nha! 🧶',
-    'Meo meo~ Bắt được quả bóng rồi! 🧶',
-    'Nghỉ giải lao chơi bóng xíu, bấm em là em đứng dậy ngay! 🧶'
+    'Lăn cuộn len tập thể dục chống đau vai gáy đây~ Bạn cũng xoay cổ tí nha! 🧶',
+    'Meo meo~ Cuộn len này lăn nhanh y như tốc độ bạn bấm Enter thêm dòng vậy! ⚡🧶',
+    'Chơi bóng 30 giây nạp năng lượng, cần tra mã vật tư cứ hú Mimi đứng dậy liền! 🏀🐱',
+    'Suýt nữa thì bắt được quả bóng... mà thôi, công việc kho vẫn quan trọng hơn! 🧶😄'
+  ],
+  stretch: [
+    'Ưỡn lưng một cái nghe rắc rắc đã quá trời~ Bạn ngồi lâu rồi cũng vươn vai theo Mimi đi! 💫',
+    'Giãn gân cốt nạp 100% pin, sẵn sàng lập 50 phiếu xuất kho không biết mệt! 🔋🐱',
+    'Vươn vai cao lên nào — chúc tồn kho luôn đẹp, không thiếu không dư! 💫'
+  ],
+  sleep: [
+    'Khò khò... mơ thấy kho đầy ắp ống nhựa, không thiếu một con bulon nào~ 💤',
+    'Chợp mắt 5 giây thôi nha, ai gõ phím là Mimi bật dậy liền! 😴🐱',
+    'Mimi đang sạc pin bằng giấc ngủ trưa, đừng giật mình nha~ 💤'
   ]
 };
+
+function buildMimiTimeGreeting(empName) {
+  const h = new Date().getHours();
+  const morning = [
+    `Chào ${empName}! Sáng nay uống cà phê chưa, vào kho cùng Mimi chiến đấu nhẹ nhàng nào! ☕🐱`,
+    `Chào ${empName}! Chúc một buổi sáng năng lượng tràn đầy, xuất phiếu mượt như nước chảy! 💧✨`,
+    `Meo~ Chào ${empName}! Mimi trực kho từ sáng sớm rồi, sổ sách gọn gàng chờ bạn đó!`
+  ];
+  const noon = [
+    `Chào ${empName}! Ăn trưa ngon miệng nha, ăn no rồi mới có sức cân kho cùng Mimi! 🍱😸`,
+    `Meo~ Buổi trưa dễ buồn ngủ lắm, có Mimi trực phụ ở đây rồi, cứ từ từ làm nhé!`
+  ];
+  const afternoon = [
+    `Chào ${empName}! Buổi chiều cố lên xíu nữa là xong việc rồi, Mimi cổ vũ bạn hết mình! 💪🐱`,
+    `Chào ${empName}! Giờ này vẫn chăm chỉ kiểm kho là xứng đáng thưởng 10 điểm luôn đó! 🌟`
+  ];
+  const pool = (h >= 5 && h < 11) ? morning : (h >= 11 && h < 14) ? noon : afternoon;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
 
 let mimiIdleTimer = null;
 let mimiBubbleTimer = null;
@@ -4617,23 +4811,65 @@ let mimiCurrentState = 'idle';
 let mimiDragBound = false;
 let mimiLastGestureIdx = -1;
 
+function getResolvedMimiOutfit() {
+  const manualCostume = (() => { try { return localStorage.getItem('nghia_kwa_mimi_costume') || 'auto'; } catch { return 'auto'; } })();
+  const resolvedTheme = window.ThemeEngine ? window.ThemeEngine.resolveActiveTheme() : null;
+  if (manualCostume && manualCostume !== 'auto') {
+    const mapBadge = {
+      default: null, tet: '🧧 Tết', spring: '🌸 Xuân', summer: '☀️ Hè',
+      autumn: '🍂 Thu', winter: '❄️ Đông', midautumn: '🏮 Trung Thu',
+      noel: '🎄 Noel', national: '🇻🇳 Đại lễ'
+    };
+    return { outfitId: manualCostume, badge: mapBadge[manualCostume] || null, fx: '' };
+  }
+  if (resolvedTheme) {
+    const outfitId = resolvedTheme.theme?.mimiOutfit || 'default';
+    const badge = resolvedTheme.mode === 'auto'
+      ? (resolvedTheme.autoCtx?.badge || null)
+      : (resolvedTheme.themeId === 'default' ? null : resolvedTheme.theme?.badge);
+    const fx = resolvedTheme.mode === 'auto' ? (resolvedTheme.autoCtx?.fx || '') : '';
+    return { outfitId, badge, fx };
+  }
+  return { outfitId: 'default', badge: null, fx: '' };
+}
+
+window.syncMimiWithActiveTheme = function () {
+  setMimiState(mimiCurrentState || 'idle', null, 0);
+};
+
 function setMimiState(mode = 'idle', customSpeech = null, bubbleDurationMs = 5200) {
   const wrap = document.getElementById('mimiSpriteWrap');
   const img = document.getElementById('mimiImg');
   const fx = document.getElementById('mimiFx');
+  const outfitLayer = document.getElementById('mimiOutfitLayer');
+  const auraEl = document.getElementById('mimiAura');
   const widget = document.getElementById('mimiWidget');
   if (!wrap || !img || !widget || widget.classList.contains('hidden')) return;
 
   mimiCurrentState = mode;
-  const hol = getActiveVnHoliday();
-  const useHolidaySprite = hol && (mode === 'idle' || mode === 'excited') && MIMI_SPRITES[hol.sprite];
-  img.src = useHolidaySprite ? MIMI_SPRITES[hol.sprite] : (MIMI_SPRITES[mode] || MIMI_SPRITES.idle);
-  if (fx) fx.textContent = (useHolidaySprite && hol.fx) ? hol.fx : (MIMI_FX[mode] || '');
+  const { outfitId, badge, fx: outfitFx } = getResolvedMimiOutfit();
+  const baseMode = (mode === 'stretch' || mode === 'sleep') ? 'idle' : mode;
+  const hasFullHolidayPng = ['tet', 'midautumn', 'national', 'noel'].includes(outfitId) && MIMI_SPRITES[outfitId];
+  const useFullHolidayPng = hasFullHolidayPng && (mode === 'idle' || mode === 'excited' || mode === 'stretch' || mode === 'sleep');
+
+  img.src = useFullHolidayPng ? MIMI_SPRITES[outfitId] : (MIMI_SPRITES[baseMode] || MIMI_SPRITES.idle);
+
+  if (outfitLayer) {
+    const svgMap = window.ThemeEngine?.MIMI_OUTFIT_SVGS || {};
+    outfitLayer.innerHTML = (!useFullHolidayPng && outfitId !== 'default' && svgMap[outfitId]) ? svgMap[outfitId] : '';
+  }
+  if (auraEl) {
+    const auraBg = MIMI_AURA_COLORS[outfitId] || 'transparent';
+    auraEl.style.background = auraBg;
+    auraEl.classList.toggle('active', outfitId !== 'default');
+  }
+
+  if (fx) fx.textContent = MIMI_FX[mode] || outfitFx || '';
   wrap.className = `mimi-sprite-wrap mimi-state-${mode}`;
   const tagEl = document.getElementById('mimiNameTag');
   if (tagEl) {
-    tagEl.innerHTML = hol
-      ? `<span class="mimi-dot"></span> Quản gia Mimi · ${hol.badge}`
+    tagEl.innerHTML = badge
+      ? `<span class="mimi-dot"></span> Quản gia Mimi · ${escHtml(badge)}`
       : '<span class="mimi-dot"></span> Quản gia Mimi';
   }
 
@@ -4642,10 +4878,156 @@ function setMimiState(mode = 'idle', customSpeech = null, bubbleDurationMs = 520
   }
 }
 
-function showMimiBubble(text, durationMs = 5200) {
+// ==================== CÀI ĐẶT GIAO DIỆN, LỄ HỘI VN, TRANG PHỤC MIMI & AVATAR ====================
+function openThemeAndAvatarModal() {
+  const TE = window.ThemeEngine;
+  if (!TE) return;
+  const currentMode = TE.getSavedThemeMode();
+  const resolved = TE.resolveActiveTheme();
+  const autoCtx = resolved.autoCtx;
+  const particlesOn = TE.getParticlesEnabled();
+  const currentAvatarUrl = TE.getUserAvatarUrl(state.user?.username);
+  const savedAvatarKey = (() => { try { return localStorage.getItem(`nghia_kwa_avatar_${String(state.user?.username || 'guest').toLowerCase()}`) || ''; } catch { return ''; } })();
+
+  const autoCard = `
+    <button type="button" class="theme-card ${currentMode === 'auto' ? 'active' : ''}" onclick="selectAppThemeUI('auto')">
+      <div class="theme-swatches">
+        <span class="theme-swatch-dot" style="background:linear-gradient(135deg,#dc2626,#f59e0b)"></span>
+        <span class="theme-swatch-dot" style="background:linear-gradient(135deg,#0d9488,#ec4899)"></span>
+        <span class="theme-swatch-dot" style="background:linear-gradient(135deg,#4338ca,#38bdf8)"></span>
+      </div>
+      <div style="font-weight:700;font-size:13px;color:#0f172a">✨ Tự động theo Lịch VN</div>
+      <div style="font-size:11.5px;color:#475569;margin-top:2px">Hôm nay: <b>${escHtml(autoCtx.holidayName)}</b> (${escHtml(autoCtx.lunarLabel)})</div>
+    </button>
+  `;
+
+  const themeCards = Object.values(TE.THEMES).map((t) => `
+    <button type="button" class="theme-card ${currentMode === t.id ? 'active' : ''}" onclick="selectAppThemeUI('${t.id}')">
+      <div class="theme-swatches">
+        ${t.swatch.map((c) => `<span class="theme-swatch-dot" style="background:${c}"></span>`).join('')}
+      </div>
+      <div style="font-weight:700;font-size:13px;color:#0f172a">${escHtml(t.name)}</div>
+      <div style="font-size:11.5px;color:#64748b;margin-top:2px">${escHtml(t.desc)}</div>
+    </button>
+  `).join('');
+
+  const avatarCards = TE.ACCOUNTING_AVATARS.map((av) => {
+    const url = TE.avatarToDataUrl(av);
+    return `
+      <button type="button" class="avatar-opt ${savedAvatarKey === av.id ? 'active' : ''}" onclick="selectAccountingAvatarUI('${av.id}')">
+        <img src="${url}" alt="${escHtml(av.label)}" />
+        <span>${escHtml(av.label)}</span>
+      </button>
+    `;
+  }).join('');
+
+  openModal('🎨 Cài đặt Giao diện, Lễ hội Việt Nam & Avatar nhân viên', `
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:14px">
+      <div style="font-size:13px;color:#1e293b">
+        📅 <b>Lịch hôm nay:</b> Dương lịch <b>${escHtml(autoCtx.solarLabel)}</b> — Âm lịch <b>${escHtml(autoCtx.lunarLabel)}</b>
+        · Tự động nhận diện: <b>${escHtml(autoCtx.holidayName)}</b> (Mèo Mimi tự đổi trang phục đồng bộ theo giao diện)
+      </div>
+      <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;cursor:pointer;color:#0f172a">
+        <input type="checkbox" ${particlesOn ? 'checked' : ''} onchange="toggleThemeParticlesUI(this.checked)" />
+        Hiệu ứng hoa / tuyết / lá rơi nhẹ
+      </label>
+    </div>
+
+    <div style="font-weight:700;font-size:14px;color:#0f172a;margin-bottom:8px">1. Chọn giao diện ứng dụng (tự đồng bộ trang phục Mèo Mimi)</div>
+    <div class="theme-grid" style="margin-bottom:18px">
+      ${autoCard}
+      ${themeCards}
+    </div>
+
+    <div style="font-weight:700;font-size:14px;color:#0f172a;margin-bottom:8px">2. Avatar nhân viên (${escHtml(state.user?.full_name || '')})</div>
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:10px">
+      <div style="width:52px;height:52px;border-radius:50%;overflow:hidden;border:2px solid #2563eb;background:#e0f2fe;display:flex;align-items:center;justify-content:center;font-size:24px;flex-shrink:0">
+        ${currentAvatarUrl ? `<img src="${currentAvatarUrl}" style="width:100%;height:100%;object-fit:cover"/>` : '👤'}
+      </div>
+      <div style="flex:1;min-width:180px">
+        <div style="font-weight:700;font-size:13px;color:#0f172a">Tải ảnh đại diện từ Album máy tính</div>
+        <div style="font-size:12px;color:#64748b">Tự động cắt tròn & nén gọn, hiển thị ngay trên thanh tiêu đề</div>
+      </div>
+      <label class="btn btn-primary" style="cursor:pointer;margin:0">
+        🖼️ Chọn ảnh từ Album
+        <input type="file" accept="image/*" style="display:none" onchange="handleUploadAvatarUI(this)" />
+      </label>
+      ${currentAvatarUrl ? `<button type="button" class="btn btn-secondary" onclick="resetUserAvatarUI()">↩️ Mặc định</button>` : ''}
+    </div>
+
+    <div style="font-size:12.5px;font-weight:600;color:#475569;margin-bottom:6px">Hoặc chọn nhanh Icon chủ đề Kế toán / Thủ kho gợi ý:</div>
+    <div class="avatar-grid">${avatarCards}</div>
+  `, `<button type="button" class="btn btn-primary" onclick="closeModal(true)">Xong</button>`);
+}
+
+function selectAppThemeUI(id) {
+  try {
+    localStorage.setItem('nghia_kwa_theme_mode', id);
+    localStorage.setItem('nghia_kwa_mimi_costume', 'auto');
+  } catch {}
+  const resolved = window.ThemeEngine.applyAppTheme(true);
+  setMimiState('excited', `Meo~ Giao diện "${resolved.theme.name}" đẹp quá đi! Em đã thay đồ đồng bộ rồi ạ! ✨`, 4800);
+  openThemeAndAvatarModal();
+  showToast(`🎨 Đã áp dụng giao diện: ${id === 'auto' ? 'Tự động theo Lịch VN (' + resolved.autoCtx.holidayName + ')' : resolved.theme.name}`);
+}
+
+function toggleThemeParticlesUI(checked) {
+  try { localStorage.setItem('nghia_kwa_theme_particles', checked ? '1' : '0'); } catch {}
+  window.ThemeEngine.applyAppTheme(false);
+  showToast(checked ? '✨ Đã bật hiệu ứng mùa/lễ hội nhẹ!' : 'Đã tắt hiệu ứng rơi nền.');
+}
+
+function selectAccountingAvatarUI(avatarId) {
+  if (!state.user) return;
+  window.ThemeEngine.setUserAvatarValue(state.user.username, avatarId);
+  renderHeaderUserAndWarehouses();
+  openThemeAndAvatarModal();
+  showToast('✅ Đã cập nhật Avatar nhân viên!');
+}
+
+function handleUploadAvatarUI(input) {
+  const file = input?.files?.[0];
+  if (!file || !state.user) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const size = 160;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      const minSide = Math.min(img.width, img.height);
+      const sx = (img.width - minSide) / 2;
+      const sy = (img.height - minSide) / 2;
+      ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+      window.ThemeEngine.setUserAvatarValue(state.user.username, dataUrl);
+      renderHeaderUserAndWarehouses();
+      openThemeAndAvatarModal();
+      showToast('🖼️ Đã cập nhật ảnh đại diện từ Album!');
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+function resetUserAvatarUI() {
+  if (!state.user) return;
+  window.ThemeEngine.setUserAvatarValue(state.user.username, null);
+  renderHeaderUserAndWarehouses();
+  openThemeAndAvatarModal();
+  showToast('Đã đưa Avatar về mặc định.');
+}
+
+const MIMI_SLEEP_INACTIVITY_MS = 10 * 60 * 1000; // 10 phút không gọi -> Mimi thu nhỏ đi ngủ
+let mimiSleepTimer = null;
+
+function showMimiBubble(text, durationMs = 5200, allowWhenMinimized = false) {
   const bubble = document.getElementById('mimiBubble');
   const widget = document.getElementById('mimiWidget');
-  if (!bubble || !widget || widget.classList.contains('mimi-minimized')) return;
+  if (!bubble || !widget) return;
+  if (widget.classList.contains('mimi-minimized') && !allowWhenMinimized) return;
   bubble.textContent = text;
   bubble.classList.remove('hidden');
   if (mimiBubbleTimer) clearTimeout(mimiBubbleTimer);
@@ -4654,7 +5036,47 @@ function showMimiBubble(text, durationMs = 5200) {
   }, durationMs);
 }
 
+function resetMimiSleepTimer() {
+  if (mimiSleepTimer) clearTimeout(mimiSleepTimer);
+  mimiSleepTimer = setTimeout(() => {
+    putMimiToSleepMode();
+  }, MIMI_SLEEP_INACTIVITY_MS);
+}
+
+function putMimiToSleepMode() {
+  const widget = document.getElementById('mimiWidget');
+  if (!widget || widget.classList.contains('hidden')) return;
+  setMimiState('sleep', null, 0);
+  widget.classList.add('mimi-minimized', 'mimi-sleeping-mini');
+  const tagEl = document.getElementById('mimiNameTag');
+  if (tagEl) tagEl.innerHTML = '<span class="mimi-dot" style="background:#94a3b8;box-shadow:none"></span> Mimi đang ngủ 💤';
+  showMimiBubble('Mimi đi ngủ, khi bạn cần gì gọi Mimi nhé 💤', 6500, true);
+  showToast('💤 Mimi đi ngủ, khi bạn cần gì gọi Mimi nhé');
+}
+
+function wakeMimiFromSleepIfNeeded(announce = true) {
+  const widget = document.getElementById('mimiWidget');
+  if (!widget) return;
+  const wasSleeping = widget.classList.contains('mimi-sleeping-mini');
+  if (wasSleeping || widget.classList.contains('mimi-minimized')) {
+    widget.classList.remove('mimi-minimized', 'mimi-sleeping-mini');
+    try { localStorage.setItem('nghia_kwa_mimi_min', '0'); } catch {}
+    if (announce) {
+      const empName = state.user?.full_name || 'bạn';
+      const wakeLines = [
+        `Ơi! Mimi dậy rồi đây ${empName} ơi, ngủ có tí mà tỉnh như sáo liền! 🐱⚡`,
+        `Meo~ Đang mơ ăn cá mà nghe ${empName} gọi là bật dậy phục vụ ngay! 🐟✨`
+      ];
+      setMimiState('excited', wakeLines[Math.floor(Math.random() * wakeLines.length)], 5200);
+    } else {
+      setMimiState('idle', null, 0);
+    }
+  }
+}
+
 function triggerMimiGesture(gesture) {
+  wakeMimiFromSleepIfNeeded(false);
+  resetMimiSleepTimer();
   const lines = MIMI_LINES[gesture] || MIMI_LINES.idle;
   const speech = lines[Math.floor(Math.random() * lines.length)];
   setMimiState(gesture, speech, 5500);
@@ -4664,12 +5086,19 @@ function triggerMimiGesture(gesture) {
 function toggleMimiMinimize() {
   const widget = document.getElementById('mimiWidget');
   if (!widget) return;
+  if (widget.classList.contains('mimi-sleeping-mini')) {
+    wakeMimiFromSleepIfNeeded(true);
+    resetMimiSleepTimer();
+    scheduleMimiIdleLoop(8000);
+    return;
+  }
   const minimized = widget.classList.toggle('mimi-minimized');
   try { localStorage.setItem('nghia_kwa_mimi_min', minimized ? '1' : '0'); } catch {}
   if (minimized) {
     const bubble = document.getElementById('mimiBubble');
     if (bubble) bubble.classList.add('hidden');
   } else {
+    resetMimiSleepTimer();
     setMimiState('excited', 'Quản gia Mimi quay lại trực kho rồi đây! 🐱', 4000);
   }
 }
@@ -4689,7 +5118,7 @@ function scheduleMimiIdleLoop(delayMs = 8000) {
       return;
     }
 
-    const cycle = ['lick', 'whisker', 'ball', 'idle'];
+    const cycle = ['lick', 'whisker', 'stretch', 'ball', 'sleep', 'idle'];
     mimiLastGestureIdx = (mimiLastGestureIdx + 1) % cycle.length;
     const nextGesture = cycle[mimiLastGestureIdx];
 
@@ -4785,12 +5214,19 @@ function initMimiPet() {
     });
   }
 
+  // Khi vào ứng dụng, đánh thức Mimi để chào nhân viên và chúc ngày làm việc vui vẻ + chúc lễ hội
+  widget.classList.remove('mimi-minimized', 'mimi-sleeping-mini');
+  const empName = state.user?.full_name || 'bạn';
+  const autoCtx = window.ThemeEngine ? window.ThemeEngine.detectVnAutoContext(new Date()) : null;
   const activeHol = getActiveVnHoliday();
-  const initGreeting = activeHol
+  const holWish = (activeHol && activeHol.wishes?.length)
     ? activeHol.wishes[Math.floor(Math.random() * activeHol.wishes.length)]
-    : 'Meo~ Quản gia Mimi đã vào ca trực kho rồi ạ! 🐱';
-  setMimiState('idle', initGreeting, activeHol ? 6500 : 4500);
-  scheduleMimiIdleLoop(7500);
+    : (autoCtx && autoCtx.wishes?.length ? autoCtx.wishes[0] : '');
+  const timeGreet = buildMimiTimeGreeting(empName);
+  const initGreeting = holWish ? `${timeGreet} ${holWish}` : timeGreet;
+  setMimiState('excited', initGreeting, 7500);
+  scheduleMimiIdleLoop(9000);
+  resetMimiSleepTimer();
 }
 
 function hideMimiPet() {
@@ -4798,6 +5234,7 @@ function hideMimiPet() {
   if (widget) widget.classList.add('hidden');
   if (mimiIdleTimer) { clearTimeout(mimiIdleTimer); mimiIdleTimer = null; }
   if (mimiBubbleTimer) { clearTimeout(mimiBubbleTimer); mimiBubbleTimer = null; }
+  if (mimiSleepTimer) { clearTimeout(mimiSleepTimer); mimiSleepTimer = null; }
 }
 
 // ==================== KHÓA TẠM THỜI ỨNG DỤNG QUA GITHUB (ADMIN GỐC) ====================
@@ -4909,3 +5346,7 @@ if (!appLockPollTimer) {
     checkRemoteAppLock(false);
   }, 60000);
 }
+
+
+// Áp dụng giao diện đã lưu / tự động theo Lịch VN ngay khi mở app
+try { if (window.ThemeEngine) window.ThemeEngine.applyAppTheme(false); } catch {}
