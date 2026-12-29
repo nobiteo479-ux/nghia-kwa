@@ -450,24 +450,31 @@
   }
 
   function renderAmbientParticles(particles) {
+    const sidebar = document.querySelector('.sidebar');
     let layer = document.getElementById('themeAmbientLayer');
+    if (!sidebar) {
+      if (layer) layer.innerHTML = '';
+      return;
+    }
     if (!layer) {
       layer = document.createElement('div');
       layer.id = 'themeAmbientLayer';
       layer.className = 'theme-ambient-layer';
-      document.body.appendChild(layer);
+      sidebar.insertBefore(layer, sidebar.firstChild);
+    } else if (layer.parentElement !== sidebar) {
+      sidebar.insertBefore(layer, sidebar.firstChild);
     }
     if (!getParticlesEnabled() || !particles || !particles.length) {
       layer.innerHTML = '';
       return;
     }
-    const count = 10;
+    const count = 8;
     const html = [];
     for (let i = 0; i < count; i++) {
       const ch = particles[i % particles.length];
-      const left = ((i * 11 + 4) % 94);
-      const dur = 11 + (i % 5) * 3;
-      const delay = -(i * 1.9);
+      const left = 6 + ((i * 13) % 82);
+      const dur = 9 + (i % 4) * 3;
+      const delay = -(i * 1.7);
       const size = 12 + (i % 3) * 3;
       html.push(`<span class="ambient-flake" style="left:${left}%;animation-duration:${dur}s;animation-delay:${delay}s;font-size:${size}px">${ch}</span>`);
     }

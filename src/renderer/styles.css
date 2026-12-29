@@ -685,20 +685,22 @@ body[data-theme="dark_pro"] .data-table td { color: #e2e8f0; border-bottom-color
 body[data-theme="dark_pro"] .data-table tr:nth-child(even) { background: rgba(255,255,255,0.03); }
 
 /* Hiệu ứng hạt rơi nhẹ nhàng theo mùa/lễ hội (không cản click) */
+.sidebar { position: relative; overflow: hidden; }
+.sidebar > *:not(.theme-ambient-layer) { position: relative; z-index: 2; }
 .theme-ambient-layer {
-  position: fixed; inset: 0; pointer-events: none; z-index: 4; overflow: hidden;
+  position: absolute; inset: 0; pointer-events: none; z-index: 1; overflow: hidden;
 }
 .ambient-flake {
-  position: absolute; top: -28px; opacity: 0.42;
+  position: absolute; top: -24px; opacity: 0.55;
   animation: ambientFall linear infinite;
   user-select: none; will-change: transform;
 }
 @keyframes ambientFall {
   0% { transform: translateY(-20px) translateX(0px) rotate(0deg); opacity: 0; }
-  12% { opacity: 0.45; }
-  50% { transform: translateY(50vh) translateX(18px) rotate(160deg); opacity: 0.38; }
-  88% { opacity: 0.4; }
-  100% { transform: translateY(104vh) translateX(-14px) rotate(340deg); opacity: 0; }
+  12% { opacity: 0.58; }
+  50% { transform: translateY(50vh) translateX(9px) rotate(160deg); opacity: 0.48; }
+  88% { opacity: 0.48; }
+  100% { transform: translateY(104vh) translateX(-8px) rotate(340deg); opacity: 0; }
 }
 
 /* Avatar nhân viên tròn đẹp trong thanh tiêu đề */
