@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld('api', {
   ghTestConnection: (cfg) => ipcRenderer.invoke('gh:testConnection', cfg),
   ghBackupNow: (force) => ipcRenderer.invoke('gh:backupNow', force),
   ghListSnapshots: () => ipcRenderer.invoke('gh:listSnapshots'),
+  ghGetRemoteMeta: () => ipcRenderer.invoke('gh:getRemoteMeta'),
   ghRestore: (repoFilePath) => ipcRenderer.invoke('gh:restore', repoFilePath),
   ghPullLatest: () => ipcRenderer.invoke('gh:pullLatest'),
   ghCheckAppLock: () => ipcRenderer.invoke('gh:checkAppLock'),

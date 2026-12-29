@@ -2732,10 +2732,19 @@ async function openCloudSyncHub() {
   const cfg = await callApi(window.api.ghLoadConfig());
   const configured = !!(cfg.owner && cfg.repo && cfg.token);
   const prodCount = (state.master?.products || []).length;
+  let remoteMeta = null;
+  if (configured) {
+    try { remoteMeta = await callApi(window.api.ghGetRemoteMeta()); } catch {}
+  }
+  const remoteTime = remoteMeta?.updated_at ? new Date(remoteMeta.updated_at).toLocaleString('vi-VN') : '';
+  const remoteLine = remoteMeta
+    ? `<div style="margin-top:6px;padding-top:6px;border-top:1px dashed #93c5fd;color:#0c4a6e">📡 <b>Bản mới nhất trên đám mây:</b> Máy <b>${escHtml(remoteMeta.machine || 'Không rõ')}</b> đẩy lúc <b>${escHtml(remoteTime)}</b> — <b>${remoteMeta.product_count ?? '?'}</b> vật tư, <b>${remoteMeta.voucher_count ?? '?'}</b> chứng từ</div>`
+    : (configured ? `<div style="margin-top:6px;color:#64748b;font-size:12px">📡 Chưa có bản sao lưu nào trên đám mây hoặc máy đang offline.</div>` : '');
+
   openModal('☁️⬆️⬇️ Đồng bộ đám mây (Sao lưu lên / Tải về)', `
     <div style="margin-bottom:12px;padding:10px 12px;background:${configured ? '#f0f9ff' : '#fffbeb'};border:1px solid ${configured ? '#bae6fd' : '#fde68a'};border-radius:6px;font-size:13px">
       ${configured
-        ? `<b>Kho đám mây đang kết nối:</b> <code>${escHtml(cfg.owner)}/${escHtml(cfg.repo)}</code> (${escHtml(cfg.branch || 'main')}) — Chế độ: <b>${cfg.viewerOnly ? '👁️ Máy Quản lý (Chỉ tải về)' : '💻 Máy Thủ kho (Tải lên & Tải về)'}</b>`
+        ? `<b>Kho đám mây đang kết nối:</b> <code>${escHtml(cfg.owner)}/${escHtml(cfg.repo)}</code> (${escHtml(cfg.branch || 'main')}) — Chế độ: <b>${cfg.viewerOnly ? '👁️ Máy Quản lý (Chỉ tải về)' : '💻 Máy Thủ kho (Tự động đẩy lên sau 4 giây & Tải về)'}</b>${remoteLine}`
         : '⚠️ <b>Chưa cấu hình Đồng bộ đám mây.</b> Hãy bấm nút <b>⚙️ Cấu hình</b> bên dưới để nhập thông tin kho sao lưu & Token trước.'}
     </div>
     <div class="form-grid-2" style="gap:12px">

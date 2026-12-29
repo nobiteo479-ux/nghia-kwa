@@ -166,7 +166,23 @@ function registerIpcHandlers() {
   const safeHandle = (channel, fn) => {
     ipcMain.handle(channel, async (event, ...args) => {
       try {
-        return { ok: true, data: await fn(...args) };
+        const result = await fn(...args);
+        const AUTO_PUSH_CHANNELS = new Set([
+          'excel:importProducts', 'excel:executeImport',
+          'master:saveProduct', 'master:bulkUpdateProducts', 'master:deleteProduct',
+          'master:renameCode', 'master:autoCategorize',
+          'master:saveCustomColumn', 'master:deleteCustomColumn',
+          'master:savePartner', 'master:deletePartner',
+          'master:saveWarehouse', 'master:saveLocation', 'master:deleteLocation',
+          'master:saveUnit', 'master:deleteUnit', 'master:saveGroup',
+          'voucher:create', 'voucher:update', 'voucher:delete',
+          'template:save', 'template:delete',
+          'sys:updateCompanyInfo'
+        ]);
+        if (AUTO_PUSH_CHANNELS.has(channel) && result !== null && result !== undefined) {
+          scheduleAutoCloudSync(channel, 4000);
+        }
+        return { ok: true, data: result };
       } catch (err) {
         return { ok: false, error: err.message || String(err) };
       }
@@ -263,6 +279,7 @@ function registerIpcHandlers() {
     return githubSync.backupToGitHub(db, path.join(dataDir, 'tmp'), force);
   });
   safeHandle('gh:listSnapshots', () => githubSync.listSnapshots());
+  safeHandle('gh:getRemoteMeta', () => githubSync.getRemoteLatestMeta());
   safeHandle('gh:restore', async (repoFilePath) => {
     db.close();
     try {
@@ -484,29 +501,52 @@ function registerIpcHandlers() {
 }
 
 let autoSyncTimer = null;
+let autoSyncDebounceTimer = null;
 let autoSyncRunning = false;
+let autoSyncPendingReason = null;
 let isQuittingFinal = false;
 
-async function runSilentGitHubAutoSync(reason = 'timer') {
-  if (autoSyncRunning || !db || !githubSync) return;
+function scheduleAutoCloudSync(reason = 'change', delayMs = 4000) {
+  if (!db || !githubSync) return;
   const cfg = githubSync.loadConfig();
   if (!cfg.owner || !cfg.repo || !cfg.token || cfg.autoSync === false || cfg.viewerOnly) return;
+  if (autoSyncDebounceTimer) clearTimeout(autoSyncDebounceTimer);
+  autoSyncDebounceTimer = setTimeout(() => {
+    autoSyncDebounceTimer = null;
+    runSilentGitHubAutoSync(reason).catch(() => {});
+  }, delayMs);
+}
+
+async function runSilentGitHubAutoSync(reason = 'timer') {
+  if (!db || !githubSync) return;
+  const cfg = githubSync.loadConfig();
+  if (!cfg.owner || !cfg.repo || !cfg.token || cfg.autoSync === false || cfg.viewerOnly) return;
+  if (autoSyncRunning) {
+    autoSyncPendingReason = reason;
+    return;
+  }
   autoSyncRunning = true;
   try {
     const res = await githubSync.backupToGitHub(db, path.join(dataDir, 'tmp'), false);
-    if (res && !res.skipped && mainWindow && !mainWindow.isDestroyed()) {
+    if (res && res.status === 'SUCCESS' && mainWindow && !mainWindow.isDestroyed()) {
       const timeStr = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+      const pCount = res.metadata?.product_count ?? '';
       mainWindow.webContents.send('sync:status', {
         type: 'synced',
         time: timeStr,
         reason,
-        message: `☁️ Đã tự động sao lưu GitHub lúc ${timeStr}`
+        message: `☁️⬆️ Đã tự động đẩy lên đám mây lúc ${timeStr}${pCount !== '' ? ` (${pCount} vật tư)` : ''}`
       });
     }
   } catch {
     // Offline hoặc lỗi mạng tạm thời: bỏ qua êm để không gián đoạn làm việc
   } finally {
     autoSyncRunning = false;
+    if (autoSyncPendingReason) {
+      const nextReason = autoSyncPendingReason;
+      autoSyncPendingReason = null;
+      scheduleAutoCloudSync(nextReason, 2500);
+    }
   }
 }
 

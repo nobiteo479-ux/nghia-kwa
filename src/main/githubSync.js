@@ -492,6 +492,18 @@ class GitHubSyncService {
     return payload;
   }
 
+  async getRemoteLatestMeta() {
+    const cfg = this.loadConfig();
+    if (!cfg.owner || !cfg.repo || !cfg.token) return null;
+    try {
+      const metaFile = await this._getFileMeta(cfg, 'latest/metadata.json');
+      if (!metaFile || !metaFile.content) return null;
+      return JSON.parse(Buffer.from(metaFile.content.replace(/\s+/g, ''), 'base64').toString('utf8'));
+    } catch {
+      return null;
+    }
+  }
+
   // ===== TỰ ĐỘNG SAO LƯU & ĐỒNG BỘ TÀI KHOẢN NHÂN VIÊN =====
   async restoreUsersFromGitHub() {
     const cfg = this.loadConfig();
