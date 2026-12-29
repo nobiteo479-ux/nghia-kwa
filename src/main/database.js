@@ -61,6 +61,32 @@ class WarehouseDB {
     if (!hasCuon) {
       this.db.prepare("INSERT OR IGNORE INTO units (code, name) VALUES ('CUON', 'Cuộn')").run();
     }
+    // v2.0.41: Hỗ trợ cột dữ liệu tùy chỉnh cho vật tư (sau import có thể thêm cột & chỉnh sửa)
+    const prodCols = this.db.prepare('PRAGMA table_info(products)').all().map((c) => c.name);
+    if (!prodCols.includes('custom_fields')) {
+      this.db.exec("ALTER TABLE products ADD COLUMN custom_fields TEXT DEFAULT '{}'");
+    }
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS product_custom_columns (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        col_key TEXT NOT NULL UNIQUE,
+        label TEXT NOT NULL,
+        col_type TEXT NOT NULL DEFAULT 'text',
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+      );
+      CREATE TABLE IF NOT EXISTS voucher_templates (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        voucher_type TEXT NOT NULL DEFAULT 'PX',
+        partner_id INTEGER,
+        note TEXT DEFAULT '',
+        items_json TEXT NOT NULL DEFAULT '[]',
+        created_by TEXT DEFAULT 'admin',
+        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+      );
+    `);
   }
 
   _seedDefaults() {
@@ -132,9 +158,9 @@ class WarehouseDB {
       if (/(dong ho|hop bao ve|hop dong ho)/.test(n)) return 'DHN';
       if (/^(ong\b|ong )/.test(n) || /\bong (pvc|upvc|pe|hdpe|nhua|kem|thep|gang)\b/.test(n)) return 'ONG';
       if (/^(van\b|bom\b|bet\b|phao\b|romine|hop van)/.test(n) || /\b(van khoa|van 1 chieu|van xa|van bi|van cong|van buom|hop van|romine|phao)\b/.test(n)) return 'VAN';
-      if (/(bulon|bu long|ron\b|keo\b|bang keo|long den|oc vit|tan inox)/.test(n)) return 'VTP';
+      if (/(bulong|bulon|bu long|ron\b|keo\b|bang keo|long den|oc vit|tan inox)/.test(n)) return 'VTP';
       if (/(hoa chat|clo\b|chlorine|phen\b|javen|pac\b)/.test(n)) return 'HC';
-      if (/(coude|manchon|tec\b|te\b|dau\b|moi\b|kep\b|nut\b|mat bich|kieng\b|rac co|dai\b|bu\b|chup\b|conse|coporation|hai dau|noi\b|mang song|co\b|bich\b)/.test(n)) return 'PK';
+      if (/(coude|manchon|tec\b|te\b|dau\b|moi\b|kep\b|nut\b|mat bich|kieng\b|rac co|dai\b|bu\b|chup\b|conse|con\b|coporation|hai dau|noi\b|mang song|co\b|bich\b)/.test(n)) return 'PK';
       return null;
     };
 
@@ -262,7 +288,80 @@ class WarehouseDB {
       return this._buildUserSession(u);
     });
 
-    return tx();
+    const session = tx();
+    try { this.db.pragma('wal_checkpoint(TRUNCATE)'); } catch {}
+    return session;
+  }
+
+  exportUsersSnapshot() {
+    const users = this.db.prepare('SELECT id, username, password_hash, full_name, department, role, can_view_cost, default_warehouse_id, is_active, created_at FROM users ORDER BY id').all();
+    const whMap = new Map(this.db.prepare('SELECT id, code FROM warehouses').all().map((w) => [w.id, w.code]));
+    const uwStmt = this.db.prepare('SELECT warehouse_id FROM user_warehouses WHERE user_id = ?');
+    return {
+      version: 1,
+      updated_at: new Date().toISOString(),
+      users: users.map((u) => ({
+        username: u.username,
+        password_hash: u.password_hash,
+        full_name: u.full_name,
+        department: u.department || '',
+        role: u.role || 'STOREKEEPER',
+        can_view_cost: Number(u.can_view_cost ? 1 : 0),
+        is_active: Number(u.is_active ? 1 : 0),
+        default_warehouse_code: whMap.get(u.default_warehouse_id) || null,
+        warehouse_codes: uwStmt.all(u.id).map((r) => whMap.get(r.warehouse_id)).filter(Boolean),
+        created_at: u.created_at || new Date().toISOString()
+      }))
+    };
+  }
+
+  mergeUsersSnapshot(snapshot) {
+    if (!snapshot || !Array.isArray(snapshot.users) || snapshot.users.length === 0) {
+      return { merged: 0 };
+    }
+    const whByCode = new Map(this.db.prepare('SELECT id, code FROM warehouses WHERE is_active = 1').all().map((w) => [String(w.code).toUpperCase(), w.id]));
+    const fallbackWh = this.db.prepare('SELECT id FROM warehouses WHERE is_active = 1 ORDER BY id LIMIT 1').get();
+    const fallbackWhId = fallbackWh ? fallbackWh.id : null;
+
+    let merged = 0;
+    const tx = this.db.transaction(() => {
+      const findUser = this.db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)');
+      const insUser = this.db.prepare(`
+        INSERT INTO users (username, password_hash, full_name, department, role, can_view_cost, default_warehouse_id, is_active)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const insUW = this.db.prepare('INSERT OR IGNORE INTO user_warehouses (user_id, warehouse_id) VALUES (?, ?)');
+
+      for (const u of snapshot.users) {
+        const uname = String(u.username || '').trim();
+        if (!uname || !u.password_hash) continue;
+        if (findUser.get(uname)) continue;
+
+        const defWhId = (u.default_warehouse_code && whByCode.get(String(u.default_warehouse_code).toUpperCase())) || fallbackWhId;
+        const userId = insUser.run(
+          uname,
+          u.password_hash,
+          String(u.full_name || uname).trim(),
+          String(u.department || '').trim(),
+          u.role === 'ADMIN' ? 'ADMIN' : 'STOREKEEPER',
+          u.can_view_cost ? 1 : 0,
+          defWhId,
+          u.is_active === 0 ? 0 : 1
+        ).lastInsertRowid;
+
+        const mappedWhIds = (Array.isArray(u.warehouse_codes) ? u.warehouse_codes : [])
+          .map((c) => whByCode.get(String(c).toUpperCase()))
+          .filter(Boolean);
+        if (mappedWhIds.length === 0 && defWhId) mappedWhIds.push(defWhId);
+        for (const wid of mappedWhIds) insUW.run(userId, wid);
+        merged++;
+      }
+    });
+    tx();
+    if (merged > 0) {
+      try { this.db.pragma('wal_checkpoint(TRUNCATE)'); } catch {}
+    }
+    return { merged };
   }
 
   setUserDefaultWarehouse(userId, warehouseId) {
@@ -292,6 +391,7 @@ class WarehouseDB {
       this.logAction(actor, 'UPDATE_USER', 'users', id, `Cập nhật quyền user #${id} (${role}, xem giá vốn: ${can_view_cost})`);
     });
     tx();
+    try { this.db.pragma('wal_checkpoint(TRUNCATE)'); } catch {}
     return true;
   }
 
@@ -356,7 +456,12 @@ class WarehouseDB {
         JOIN units u ON u.id = p.base_unit_id
         WHERE p.is_active = 1
         ORDER BY p.code
-      `).all({ whId: warehouseFilterId }),
+      `).all({ whId: warehouseFilterId }).map((p) => {
+        let parsedCustom = {};
+        try { parsedCustom = JSON.parse(p.custom_fields || '{}') || {}; } catch { parsedCustom = {}; }
+        return { ...p, custom_fields_obj: parsedCustom };
+      }),
+      customColumns: this.db.prepare('SELECT * FROM product_custom_columns ORDER BY sort_order, id').all(),
       conversions: this.db.prepare(`
         SELECT c.*, u.name AS unit_name
         FROM product_unit_conversions c JOIN units u ON u.id = c.unit_id
@@ -366,20 +471,27 @@ class WarehouseDB {
 
   saveProduct(p, conversions = [], username = 'admin') {
     const tx = this.db.transaction(() => {
-      let id = p.id;
+      const payload = {
+        ...p,
+        custom_fields: typeof p.custom_fields === 'string'
+          ? p.custom_fields
+          : JSON.stringify(p.custom_fields_obj || p.custom_fields || {})
+      };
+      let id = payload.id;
       if (id) {
         this.db.prepare(`
           UPDATE products SET code=@code, barcode=@barcode, name=@name, group_id=@group_id,
             base_unit_id=@base_unit_id, min_stock=@min_stock, max_stock=@max_stock,
-            default_import_price=@default_import_price, default_export_price=@default_export_price, note=@note
+            default_import_price=@default_import_price, default_export_price=@default_export_price,
+            note=@note, custom_fields=@custom_fields
           WHERE id=@id
-        `).run(p);
+        `).run(payload);
         this.db.prepare('DELETE FROM product_unit_conversions WHERE product_id = ?').run(id);
       } else {
         id = this.db.prepare(`
-          INSERT INTO products (code, barcode, name, group_id, base_unit_id, min_stock, max_stock, default_import_price, default_export_price, note)
-          VALUES (@code, @barcode, @name, @group_id, @base_unit_id, @min_stock, @max_stock, @default_import_price, @default_export_price, @note)
-        `).run(p).lastInsertRowid;
+          INSERT INTO products (code, barcode, name, group_id, base_unit_id, min_stock, max_stock, default_import_price, default_export_price, note, custom_fields)
+          VALUES (@code, @barcode, @name, @group_id, @base_unit_id, @min_stock, @max_stock, @default_import_price, @default_export_price, @note, @custom_fields)
+        `).run(payload).lastInsertRowid;
       }
       const insConv = this.db.prepare('INSERT INTO product_unit_conversions (product_id, unit_id, conversion_rate) VALUES (?, ?, ?)');
       for (const c of conversions) {
@@ -391,6 +503,79 @@ class WarehouseDB {
       return id;
     });
     return tx();
+  }
+
+  getCustomColumns() {
+    return this.db.prepare('SELECT * FROM product_custom_columns ORDER BY sort_order, id').all();
+  }
+
+  saveCustomColumn({ label, col_type = 'text' }, username = 'admin') {
+    const cleanLabel = String(label || '').replace(/\s+/g, ' ').trim();
+    if (!cleanLabel) throw new Error('Vui lòng nhập tên cột dữ liệu!');
+    const slug = cleanLabel
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd').replace(/Đ/g, 'D')
+      .toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 32) || 'cot';
+    let colKey = slug;
+    let seq = 2;
+    while (this.db.prepare('SELECT id FROM product_custom_columns WHERE col_key = ?').get(colKey)) {
+      colKey = `${slug}_${seq++}`;
+    }
+    const maxOrder = this.db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM product_custom_columns').get().m;
+    const id = this.db.prepare(
+      'INSERT INTO product_custom_columns (col_key, label, col_type, sort_order) VALUES (?, ?, ?, ?)'
+    ).run(colKey, cleanLabel, col_type === 'number' ? 'number' : 'text', maxOrder + 1).lastInsertRowid;
+    this.logAction(username, 'CREATE_COLUMN', 'product_custom_columns', id, `Thêm cột: ${cleanLabel} (${colKey})`);
+    return { id, col_key: colKey, label: cleanLabel, col_type: col_type === 'number' ? 'number' : 'text' };
+  }
+
+  deleteCustomColumn(colKey, username = 'admin') {
+    const row = this.db.prepare('SELECT * FROM product_custom_columns WHERE col_key = ?').get(String(colKey || ''));
+    if (!row) throw new Error('Không tìm thấy cột dữ liệu cần xóa!');
+    this.db.prepare('DELETE FROM product_custom_columns WHERE col_key = ?').run(row.col_key);
+    this.logAction(username, 'DELETE_COLUMN', 'product_custom_columns', row.id, `Xóa cột: ${row.label}`);
+    return true;
+  }
+
+  bulkUpdateProducts(items = [], username = 'admin') {
+    if (!Array.isArray(items) || items.length === 0) return { updated: 0 };
+    let updated = 0;
+    const getStmt = this.db.prepare('SELECT * FROM products WHERE id = ?');
+    const updStmt = this.db.prepare(`
+      UPDATE products
+      SET name=@name, base_unit_id=@base_unit_id, group_id=@group_id,
+          default_import_price=@default_import_price, default_export_price=@default_export_price,
+          min_stock=@min_stock, max_stock=@max_stock, note=@note, custom_fields=@custom_fields
+      WHERE id=@id
+    `);
+    const tx = this.db.transaction(() => {
+      for (const it of items) {
+        const cur = getStmt.get(Number(it.id));
+        if (!cur) continue;
+        let curCustom = {};
+        try { curCustom = JSON.parse(cur.custom_fields || '{}') || {}; } catch { curCustom = {}; }
+        const mergedCustom = { ...curCustom, ...(it.custom_fields_obj || {}) };
+        updStmt.run({
+          id: cur.id,
+          name: it.name !== undefined && String(it.name).trim() ? String(it.name).trim() : cur.name,
+          base_unit_id: it.base_unit_id ? Number(it.base_unit_id) : cur.base_unit_id,
+          group_id: it.group_id !== undefined ? (it.group_id ? Number(it.group_id) : null) : cur.group_id,
+          default_import_price: it.default_import_price !== undefined ? Number(it.default_import_price || 0) : cur.default_import_price,
+          default_export_price: it.default_export_price !== undefined ? Number(it.default_export_price || 0) : cur.default_export_price,
+          min_stock: it.min_stock !== undefined ? Number(it.min_stock || 0) : cur.min_stock,
+          max_stock: it.max_stock !== undefined ? Number(it.max_stock || 0) : cur.max_stock,
+          note: it.note !== undefined ? String(it.note || '').trim() : (cur.note || ''),
+          custom_fields: JSON.stringify(mergedCustom),
+        });
+        updated++;
+      }
+    });
+    tx();
+    if (updated > 0) {
+      this.logAction(username, 'BULK_UPDATE', 'products', '', `Chỉnh sửa nhanh ${updated} mặt hàng trên bảng`);
+      try { this.db.pragma('wal_checkpoint(TRUNCATE)'); } catch {}
+    }
+    return { updated };
   }
 
   renameProductCode(productId, newCode, username = 'admin') {
@@ -518,6 +703,96 @@ class WarehouseDB {
     return true;
   }
 
+  patchProductMissingFields(id, patch = {}, username = 'admin') {
+    const existing = this.db.prepare('SELECT * FROM products WHERE id = ?').get(id);
+    if (!existing) return [];
+    const filledFields = [];
+    const next = {
+      id,
+      code: existing.code,
+      barcode: existing.barcode,
+      group_id: existing.group_id,
+      base_unit_id: existing.base_unit_id,
+      min_stock: Number(existing.min_stock || 0),
+      max_stock: Number(existing.max_stock || 0),
+      default_import_price: Number(existing.default_import_price || 0),
+      default_export_price: Number(existing.default_export_price || 0),
+      note: String(existing.note || ''),
+    };
+
+    if (patch.code && /^VT-\d{4,}$/i.test(String(existing.code || '')) && String(patch.code).toUpperCase() !== String(existing.code).toUpperCase()) {
+      const dup = this.db.prepare('SELECT id FROM products WHERE UPPER(code) = UPPER(?) AND id != ?').get(patch.code, id);
+      if (!dup) {
+        next.code = String(patch.code).trim();
+        if (!existing.barcode || existing.barcode === existing.code) next.barcode = next.code;
+        filledFields.push('mã hàng');
+      }
+    }
+    if ((!existing.barcode || !String(existing.barcode).trim()) && (patch.barcode || next.code)) {
+      next.barcode = String(patch.barcode || next.code).trim();
+      filledFields.push('mã vạch');
+    }
+    if (!existing.group_id && patch.group_id) {
+      next.group_id = patch.group_id;
+      filledFields.push('nhóm hàng');
+    }
+    if (next.min_stock <= 0 && Number(patch.min_stock) > 0) {
+      next.min_stock = Number(patch.min_stock);
+      filledFields.push('tồn tối thiểu');
+    }
+    if (next.max_stock <= 0 && Number(patch.max_stock) > 0) {
+      next.max_stock = Number(patch.max_stock);
+      filledFields.push('tồn tối đa');
+    }
+    if (Number(patch.default_import_price) > 0 && Number(patch.default_import_price) !== next.default_import_price) {
+      if (next.default_import_price <= 0 || patch.explicitImportPrice) {
+        next.default_import_price = Number(patch.default_import_price);
+        filledFields.push('giá nhập');
+      }
+    }
+    if (Number(patch.default_export_price) > 0 && Number(patch.default_export_price) !== next.default_export_price) {
+      if (next.default_export_price <= 0 || patch.explicitExportPrice) {
+        next.default_export_price = Number(patch.default_export_price);
+        filledFields.push('giá bán');
+      }
+    }
+
+    if (patch.note && String(patch.note).trim()) {
+      const curNote = String(existing.note || '').trim();
+      if (!curNote || /^Import Excel/i.test(curNote)) {
+        next.note = String(patch.note).trim();
+        filledFields.push('ghi chú');
+      }
+    }
+
+    let curCustom = {};
+    try { curCustom = JSON.parse(existing.custom_fields || '{}') || {}; } catch { curCustom = {}; }
+    let customChanged = false;
+    if (patch.custom_fields_obj && typeof patch.custom_fields_obj === 'object') {
+      for (const [ck, cv] of Object.entries(patch.custom_fields_obj)) {
+        if (cv !== null && cv !== undefined && String(cv).trim() !== '' && (curCustom[ck] === undefined || curCustom[ck] === '')) {
+          curCustom[ck] = cv;
+          customChanged = true;
+        }
+      }
+    }
+    if (customChanged) filledFields.push('cột tùy chỉnh');
+    next.custom_fields = JSON.stringify(curCustom);
+
+    if (filledFields.length > 0) {
+      this.db.prepare(`
+        UPDATE products
+        SET code=@code, barcode=@barcode, group_id=@group_id, base_unit_id=@base_unit_id,
+            min_stock=@min_stock, max_stock=@max_stock,
+            default_import_price=@default_import_price, default_export_price=@default_export_price,
+            note=@note, custom_fields=@custom_fields
+        WHERE id=@id
+      `).run(next);
+      this.logAction(username, 'IMPORT_FILL', 'products', id, `Bổ sung từ Excel: ${filledFields.join(', ')}`);
+    }
+    return filledFields;
+  }
+
   deleteProduct(id, username = 'admin') {
     const pid = Number(id);
     const prod = this.db.prepare('SELECT id, code, name FROM products WHERE id = ?').get(pid);
@@ -538,6 +813,98 @@ class WarehouseDB {
 
   saveGroup(g) {
     return this.db.prepare('INSERT INTO product_groups (code, name, note) VALUES (@code, @name, @note)').run(g).lastInsertRowid;
+  }
+
+  // ===== HỘP MẪU VẬT TƯ NHANH (COMBO NHẬP / XUẤT LẶP LẠI) =====
+  getVoucherTemplates(voucherType = null) {
+    const rows = voucherType && voucherType !== 'ALL'
+      ? this.db.prepare("SELECT * FROM voucher_templates WHERE voucher_type = ? OR voucher_type = 'ALL' ORDER BY updated_at DESC, id DESC").all(voucherType)
+      : this.db.prepare('SELECT * FROM voucher_templates ORDER BY updated_at DESC, id DESC').all();
+    const prodMap = new Map(this.db.prepare(`
+      SELECT p.id, p.code, p.name, p.base_unit_id, p.default_import_price, u.name AS base_unit_name
+      FROM products p JOIN units u ON u.id = p.base_unit_id WHERE p.is_active = 1
+    `).all().map((p) => [p.id, p]));
+    const unitMap = new Map(this.db.prepare('SELECT id, name FROM units').all().map((u) => [u.id, u.name]));
+
+    return rows.map((r) => {
+      let rawItems = [];
+      try { rawItems = JSON.parse(r.items_json || '[]') || []; } catch { rawItems = []; }
+      const hydrated = rawItems.map((it) => {
+        const p = prodMap.get(Number(it.product_id));
+        return {
+          product_id: Number(it.product_id),
+          product_code: p ? p.code : (it.product_code || ''),
+          product_name: p ? p.name : (it.product_name || '(Vật tư đã xóa)'),
+          unit_id: Number(it.unit_id || p?.base_unit_id || 0),
+          unit_name: unitMap.get(Number(it.unit_id)) || p?.base_unit_name || '',
+          conversion_rate: Number(it.conversion_rate || 1),
+          qty_input: Number(it.qty_input || 1),
+          unit_price: Number(it.unit_price || p?.default_import_price || 0),
+          location_id: it.location_id || null,
+          note: String(it.note || ''),
+          exists: !!p,
+        };
+      });
+      return {
+        id: r.id,
+        name: r.name,
+        voucher_type: r.voucher_type,
+        partner_id: r.partner_id || null,
+        note: r.note || '',
+        items: hydrated,
+        created_by: r.created_by || 'admin',
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+      };
+    });
+  }
+
+  saveVoucherTemplate({ id = null, name, voucher_type = 'PX', partner_id = null, note = '', items = [] }, username = 'admin') {
+    const cleanName = String(name || '').replace(/\s+/g, ' ').trim();
+    if (!cleanName) throw new Error('Vui lòng nhập tên Mẫu vật tư!');
+    const cleanItems = (Array.isArray(items) ? items : [])
+      .filter((it) => it && Number(it.product_id) > 0 && Number(it.qty_input) > 0)
+      .map((it) => ({
+        product_id: Number(it.product_id),
+        unit_id: Number(it.unit_id || 0),
+        conversion_rate: Number(it.conversion_rate || 1),
+        qty_input: Number(it.qty_input || 1),
+        unit_price: Number(it.unit_price || 0),
+        location_id: it.location_id ? Number(it.location_id) : null,
+        note: String(it.note || '').trim(),
+      }));
+    if (cleanItems.length === 0) throw new Error('Mẫu vật tư phải có ít nhất 1 mặt hàng với số lượng > 0!');
+
+    const vType = ['PX', 'PN', 'MH', 'ALL'].includes(voucher_type) ? voucher_type : 'PX';
+    const itemsJson = JSON.stringify(cleanItems);
+
+    if (id) {
+      this.db.prepare(`
+        UPDATE voucher_templates
+        SET name = ?, voucher_type = ?, partner_id = ?, note = ?, items_json = ?, updated_at = datetime('now', 'localtime')
+        WHERE id = ?
+      `).run(cleanName, vType, partner_id || null, String(note || '').trim(), itemsJson, Number(id));
+      this.logAction(username, 'UPDATE_TEMPLATE', 'voucher_templates', id, `Cập nhật mẫu: ${cleanName} (${cleanItems.length} vật tư)`);
+      try { this.db.pragma('wal_checkpoint(TRUNCATE)'); } catch {}
+      return { id: Number(id), name: cleanName, count: cleanItems.length };
+    }
+
+    const newId = this.db.prepare(`
+      INSERT INTO voucher_templates (name, voucher_type, partner_id, note, items_json, created_by)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(cleanName, vType, partner_id || null, String(note || '').trim(), itemsJson, username).lastInsertRowid;
+    this.logAction(username, 'CREATE_TEMPLATE', 'voucher_templates', newId, `Tạo mẫu: ${cleanName} (${cleanItems.length} vật tư)`);
+    try { this.db.pragma('wal_checkpoint(TRUNCATE)'); } catch {}
+    return { id: Number(newId), name: cleanName, count: cleanItems.length };
+  }
+
+  deleteVoucherTemplate(id, username = 'admin') {
+    const row = this.db.prepare('SELECT id, name FROM voucher_templates WHERE id = ?').get(Number(id));
+    if (!row) throw new Error('Không tìm thấy mẫu vật tư cần xóa!');
+    this.db.prepare('DELETE FROM voucher_templates WHERE id = ?').run(row.id);
+    this.logAction(username, 'DELETE_TEMPLATE', 'voucher_templates', row.id, `Xóa mẫu: ${row.name}`);
+    try { this.db.pragma('wal_checkpoint(TRUNCATE)'); } catch {}
+    return true;
   }
 
   // ===== CHỨNG TỪ KHO & SỔ CÁI =====

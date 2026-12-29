@@ -109,6 +109,7 @@ function switchAuthTab(tab) {
   document.getElementById('tabRegister').classList.toggle('active', tab === 'register');
   document.getElementById('loginForm').classList.toggle('hidden', tab !== 'login');
   document.getElementById('registerForm').classList.toggle('hidden', tab !== 'register');
+  clearAuthErrors();
   if (tab === 'register') initAuthScreen();
 }
 
@@ -118,17 +119,43 @@ function toggleRegWhMode() {
   document.getElementById('regNewWhBox').classList.toggle('hidden', mode !== 'NEW');
 }
 
+function clearAuthErrors() {
+  const lb = document.getElementById('loginErrorBox');
+  const rb = document.getElementById('registerErrorBox');
+  if (lb) { lb.textContent = ''; lb.classList.add('hidden'); }
+  if (rb) { rb.textContent = ''; rb.classList.add('hidden'); }
+}
+
+function showAuthError(boxId, msg) {
+  const box = document.getElementById(boxId);
+  if (box) {
+    box.textContent = `❌ ${msg}`;
+    box.classList.remove('hidden');
+  } else {
+    appAlert(msg, 'Lỗi đăng nhập');
+  }
+}
+
 async function handleLogin(e) {
   e.preventDefault();
-  const user = await callApi(window.api.authLogin({
+  clearAuthErrors();
+  const res = await window.api.authLogin({
     username: document.getElementById('loginUser').value,
     password: document.getElementById('loginPass').value
-  }));
-  enterApp(user);
+  });
+  if (!res || !res.ok) {
+    const errMsg = res?.error || 'Sai tên đăng nhập hoặc mật khẩu! Vui lòng kiểm tra lại.';
+    showAuthError('loginErrorBox', errMsg);
+    const passEl = document.getElementById('loginPass');
+    if (passEl) { passEl.value = ''; passEl.focus(); }
+    return;
+  }
+  enterApp(res.data);
 }
 
 async function handleRegister(e) {
   e.preventDefault();
+  clearAuthErrors();
   const mode = document.querySelector('input[name="whMode"]:checked').value;
   const checkedIds = [...document.querySelectorAll('.reg-wh-cb:checked')].map((el) => Number(el.value));
   const payload = {
@@ -144,9 +171,13 @@ async function handleRegister(e) {
       address: document.getElementById('regNewWhAddr').value
     } : null
   };
-  const user = await callApi(window.api.authRegister(payload));
-  showToast(`Chào mừng ${user.full_name}! Tài khoản đã sẵn sàng.`);
-  enterApp(user);
+  const res = await window.api.authRegister(payload);
+  if (!res || !res.ok) {
+    showAuthError('registerErrorBox', res?.error || 'Không thể tạo tài khoản. Vui lòng kiểm tra lại thông tin.');
+    return;
+  }
+  showToast(`Chào mừng ${res.data.full_name}! Tài khoản đã tạo & tự động sao lưu lên kho lưu trữ.`);
+  enterApp(res.data);
 }
 
 async function applyViewerSyncHeaderUI() {
@@ -405,6 +436,7 @@ function renderInventory(ws) {
             <button class="tile tile-blue" onclick="openVoucherModal('CM')">Chuyển kho chuyển mã</button>
             <button class="tile tile-blue" onclick="openCalcCostModal()">Tính giá vốn (BQGQ)</button>
             <button class="tile tile-teal" onclick="openVoucherModal('KK')">Kiểm kê kho (Điều chỉnh)</button>
+            <button class="tile tile-blue" style="background:#7c3aed" onclick="openVoucherTemplatesBox()">📦 Hộp Mẫu Vật Tư (Combo lặp lại)</button>
           </div>
         </div>
         <div class="zone-box">
@@ -562,6 +594,17 @@ function openVoucherModal(type, prefill = null) {
       <label>Diễn giải / Ghi chú (Công trình, lý do xuất nhập)</label>
       <input id="vNote" value="${prefill?.note || ''}" placeholder="Nhập diễn giải chứng từ..." />
     </div>
+    ${['PX', 'PN', 'MH'].includes(type) ? `
+    <div style="margin-top:8px;padding:8px 10px;background:#f5f3ff;border:1px solid #ddd6fe;border-radius:8px">
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+        <span style="font-size:12.5px;font-weight:700;color:#5b21b6">📦 Hộp Mẫu Vật Tư (Dùng lại bộ vật tư lắp đặt / nhập xuất thường xuyên)</span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="btn btn-primary" style="background:#7c3aed;border:none;padding:4px 10px;font-size:12px" onclick="toggleInlineTemplatePicker('${type}')">📦 Chọn từ Hộp Mẫu</button>
+          <button type="button" class="btn btn-secondary" style="padding:4px 10px;font-size:12px" onclick="promptSaveCurrentAsTemplate('${type}')">💾 Lưu danh sách này làm Mẫu</button>
+        </div>
+      </div>
+      <div id="vInlineTplBox" class="hidden" style="margin-top:8px;padding-top:8px;border-top:1px dashed #c4b5fd"></div>
+    </div>` : ''}
     <div class="barcode-bar" style="position:relative;flex-wrap:wrap">
       <span>🔍 Tìm & thêm nhanh vật tư:</span>
       <div style="flex:1;min-width:240px;position:relative">
@@ -587,6 +630,14 @@ function openVoucherModal(type, prefill = null) {
       <tbody id="vLinesBody"></tbody>
     </table>
     <div id="vSummaryBar" style="margin-top:8px;padding:8px 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px"></div>
+    ${['PX', 'PN', 'MH'].includes(type) ? `
+    <div style="margin-top:8px;padding:8px 10px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px">
+      <label style="display:flex;align-items:center;gap:6px;font-weight:600;color:#166534;cursor:pointer">
+        <input type="checkbox" id="vAlsoSaveTplCb" onchange="document.getElementById('vAlsoSaveTplName').classList.toggle('hidden', !this.checked); if(this.checked) document.getElementById('vAlsoSaveTplName').focus();" style="width:15px;height:15px" />
+        💾 Đồng thời lưu thành Mẫu mới vào Hộp Mẫu sau khi lưu phiếu
+      </label>
+      <input id="vAlsoSaveTplName" class="hidden" style="flex:1;min-width:210px;padding:4px 8px;font-size:12.5px" placeholder="Đặt tên mẫu (VD: Bộ lắp đặt đồng hồ D27)..." />
+    </div>` : ''}
   `, `
     <button class="btn btn-secondary" onclick="closeModal()">Hủy (Esc)</button>
     <button class="btn btn-primary" onclick="submitVoucher('${type}', true)">💾 Lưu & In ngay</button>
@@ -1007,12 +1058,231 @@ async function submitVoucher(type, printAfter = false) {
   const res = isEdit
     ? await callApi(window.api.updateVoucher(editingVoucherId, payload))
     : await callApi(window.api.createVoucher(payload));
+  const alsoSaveCb = document.getElementById('vAlsoSaveTplCb');
+  const alsoSaveName = document.getElementById('vAlsoSaveTplName')?.value.trim();
+  let savedTplMsg = '';
+  if (alsoSaveCb && alsoSaveCb.checked && ['PX', 'PN', 'MH'].includes(type)) {
+    const tplName = alsoSaveName || payload.note?.trim() || `Mẫu ${type} (${todayISO()})`;
+    try {
+      await callApi(window.api.saveVoucherTemplate({
+        name: tplName,
+        voucher_type: type,
+        partner_id: payload.partner_id,
+        note: payload.note || '',
+        items: finalItems
+      }));
+      savedTplMsg = ` + Đã lưu mẫu "${tplName}" vào Hộp Mẫu!`;
+    } catch {}
+  }
   editingVoucherId = null;
   state.masterDirty = true;
-  showToast(isEdit ? `Đã cập nhật chứng từ ${res.voucher_no}!` : `Đã lưu chứng từ ${res.voucher_no}!`);
+  showToast((isEdit ? `Đã cập nhật chứng từ ${res.voucher_no}!` : `Đã lưu chứng từ ${res.voucher_no}!`) + savedTplMsg);
   await switchModule(state.currentModule);
   if (printAfter) openPrintPreviewModal(res.id);
   else closeModal();
+}
+
+// ===== HỘP MẪU VẬT TƯ NHANH (COMBO LẮP ĐẶT / NHẬP XUẤT LẶP LẠI) =====
+let cachedVoucherTemplates = [];
+
+function getTemplateTypeBadge(vType) {
+  if (vType === 'PX') return '<span style="background:#fee2e2;color:#b91c1c;padding:2px 7px;border-radius:10px;font-size:11px;font-weight:700">Xuất kho</span>';
+  if (vType === 'PN') return '<span style="background:#dcfce7;color:#15803d;padding:2px 7px;border-radius:10px;font-size:11px;font-weight:700">Nhập kho</span>';
+  if (vType === 'MH') return '<span style="background:#dbeafe;color:#1d4ed8;padding:2px 7px;border-radius:10px;font-size:11px;font-weight:700">Mua hàng</span>';
+  return '<span style="background:#f3e8ff;color:#6d28d9;padding:2px 7px;border-radius:10px;font-size:11px;font-weight:700">Dùng chung</span>';
+}
+
+async function toggleInlineTemplatePicker(type) {
+  const box = document.getElementById('vInlineTplBox');
+  if (!box) return;
+  if (!box.classList.contains('hidden')) {
+    box.classList.add('hidden');
+    return;
+  }
+  const tpls = await callApi(window.api.listVoucherTemplates(null));
+  cachedVoucherTemplates = tpls || [];
+  if (cachedVoucherTemplates.length === 0) {
+    box.innerHTML = `<div style="font-size:12.5px;color:#64748b">Chưa có mẫu nào trong Hộp Mẫu. Hãy thêm các vật tư vào phiếu rồi bấm <b>💾 Lưu danh sách này làm Mẫu</b>!</div>`;
+    box.classList.remove('hidden');
+    return;
+  }
+  box.innerHTML = `
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;font-size:12px">
+      <b>Số bộ nhân lên (VD: lắp 5 đồng hồ nhập 5):</b>
+      <input id="vInlineTplMult" type="number" min="1" step="any" value="1" style="width:70px;padding:3px 6px;font-weight:700;text-align:center" />
+      <span style="color:#64748b">Bấm vào mẫu để nạp nhanh vật tư vào phiếu:</span>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;max-height:140px;overflow-y:auto">
+      ${cachedVoucherTemplates.map((t) => `
+        <button type="button" class="btn btn-secondary" style="background:#fff;border:1px solid #a78bfa;color:#4c1d95;padding:5px 10px;font-size:12px;text-align:left" onclick="applyInlineTemplate(${t.id}, '${type}')">
+          📦 <b>${escHtml(t.name)}</b> (${t.items.length} món) ${getTemplateTypeBadge(t.voucher_type)}
+        </button>
+      `).join('')}
+    </div>
+  `;
+  box.classList.remove('hidden');
+}
+
+function applyInlineTemplate(tplId, type) {
+  const tpl = cachedVoucherTemplates.find((t) => Number(t.id) === Number(tplId));
+  if (!tpl) return;
+  const mult = Math.max(0.01, Number(document.getElementById('vInlineTplMult')?.value || 1));
+  const validItems = (tpl.items || []).filter((it) => it.exists);
+  if (validItems.length === 0) {
+    appAlert('Các vật tư trong mẫu này không còn tồn tại trong danh mục!', 'Thông báo');
+    return;
+  }
+  draftItems = validItems.map((it) => ({
+    product_id: it.product_id,
+    unit_id: it.unit_id,
+    conversion_rate: Number(it.conversion_rate || 1),
+    qty_input: Number((Number(it.qty_input || 1) * mult).toFixed(4)),
+    unit_price: Number(it.unit_price || 0),
+    location_id: it.location_id || null,
+    note: it.note || ''
+  }));
+  const noteEl = document.getElementById('vNote');
+  if (noteEl && !noteEl.value.trim()) {
+    noteEl.value = tpl.note || `${tpl.name}${mult !== 1 ? ` (x${mult} bộ)` : ''}`;
+  }
+  const partnerEl = document.getElementById('vPartner');
+  if (partnerEl && !partnerEl.value && tpl.partner_id) {
+    partnerEl.value = String(tpl.partner_id);
+  }
+  renderVoucherLines(type);
+  document.getElementById('vInlineTplBox')?.classList.add('hidden');
+  showToast(`📦 Đã nạp mẫu "${tpl.name}" (${draftItems.length} vật tư${mult !== 1 ? ` × ${mult} bộ` : ''})!`);
+}
+
+async function promptSaveCurrentAsTemplate(type) {
+  const validItems = (draftItems || []).filter((it) => Number(it.product_id) > 0 && Number(it.qty_input) > 0);
+  if (validItems.length === 0) {
+    await appAlert('Hãy chọn ít nhất 1 vật tư với số lượng > 0 trước khi lưu thành Mẫu!', 'Chưa có vật tư');
+    return;
+  }
+  const box = document.getElementById('vInlineTplBox');
+  if (!box) return;
+  const defaultName = document.getElementById('vNote')?.value.trim() || '';
+  box.innerHTML = `
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <input id="vQuickSaveTplName" style="flex:1;min-width:220px;padding:5px 8px" value="${escHtml(defaultName)}" placeholder="Đặt tên mẫu (VD: Bộ lắp đặt đồng hồ nước D27)..." />
+      <button type="button" class="btn btn-success" style="padding:5px 12px;font-size:12px" onclick="confirmQuickSaveTemplate('${type}')">💾 Lưu vào Hộp Mẫu (${validItems.length} món)</button>
+      <button type="button" class="btn btn-secondary" style="padding:5px 10px;font-size:12px" onclick="document.getElementById('vInlineTplBox').classList.add('hidden')">Đóng</button>
+    </div>
+  `;
+  box.classList.remove('hidden');
+  document.getElementById('vQuickSaveTplName')?.focus();
+}
+
+async function confirmQuickSaveTemplate(type) {
+  const name = document.getElementById('vQuickSaveTplName')?.value.trim();
+  if (!name) {
+    await appAlert('Vui lòng nhập tên Mẫu vật tư!', 'Thiếu tên mẫu');
+    return;
+  }
+  const validItems = (draftItems || []).filter((it) => Number(it.product_id) > 0 && Number(it.qty_input) > 0);
+  const partnerVal = document.getElementById('vPartner')?.value;
+  await callApi(window.api.saveVoucherTemplate({
+    name,
+    voucher_type: type,
+    partner_id: partnerVal ? Number(partnerVal) : null,
+    note: document.getElementById('vNote')?.value.trim() || name,
+    items: validItems
+  }));
+  document.getElementById('vInlineTplBox')?.classList.add('hidden');
+  showToast(`📦 Đã lưu mẫu "${name}" (${validItems.length} vật tư) vào Hộp Mẫu!`);
+}
+
+async function openVoucherTemplatesBox(filterType = 'ALL') {
+  const tpls = await callApi(window.api.listVoucherTemplates(null));
+  cachedVoucherTemplates = tpls || [];
+  const filtered = filterType === 'ALL'
+    ? cachedVoucherTemplates
+    : cachedVoucherTemplates.filter((t) => t.voucher_type === filterType || t.voucher_type === 'ALL');
+
+  const cardsHtml = filtered.map((t) => {
+    const previewList = (t.items || []).slice(0, 6).map((it) =>
+      `<span style="display:inline-block;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:2px 7px;margin:2px;font-size:11.5px"><b>${escHtml(it.product_name)}</b> × ${fmtNum(it.qty_input)} ${escHtml(it.unit_name)}</span>`
+    ).join('') + ((t.items || []).length > 6 ? `<span style="font-size:11.5px;color:#64748b"> ...và ${t.items.length - 6} món khác</span>` : '');
+
+    return `
+      <div style="border:1px solid #cbd5e1;border-radius:8px;padding:12px;margin-bottom:10px;background:#fff">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <div>
+            <span style="font-size:15px;font-weight:700;color:#1e293b">📦 ${escHtml(t.name)}</span>
+            <span style="margin-left:6px">${getTemplateTypeBadge(t.voucher_type)}</span>
+            <span style="font-size:12px;color:#64748b;margin-left:6px">(${(t.items || []).length} vật tư)</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <label style="font-size:12px;color:#475569">Số bộ:
+              <input id="tplMult_${t.id}" type="number" min="1" step="any" value="1" style="width:58px;padding:3px 6px;text-align:center;font-weight:700" />
+            </label>
+            <button class="btn btn-primary" style="padding:4px 10px;font-size:12px" onclick="useTemplateToCreateVoucher(${t.id}, 'PX')">📤 Xuất kho</button>
+            <button class="btn btn-success" style="padding:4px 10px;font-size:12px" onclick="useTemplateToCreateVoucher(${t.id}, 'PN')">📥 Nhập kho</button>
+            <button class="btn btn-danger" style="padding:4px 8px;font-size:12px" onclick="deleteVoucherTemplateUI(${t.id}, '${escHtml(t.name).replace(/'/g, "\'")}')">Xóa</button>
+          </div>
+        </div>
+        <div style="margin-top:8px">${previewList}</div>
+      </div>
+    `;
+  }).join('');
+
+  openModal('📦 Hộp Lưu Trữ Mẫu Vật Tư (Combo Nhập / Xuất nhanh)', `
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+      <div style="display:flex;gap:6px">
+        <button class="btn ${filterType === 'ALL' ? 'btn-primary' : 'btn-secondary'}" style="padding:4px 10px;font-size:12px" onclick="openVoucherTemplatesBox('ALL')">Tất cả (${cachedVoucherTemplates.length})</button>
+        <button class="btn ${filterType === 'PX' ? 'btn-primary' : 'btn-secondary'}" style="padding:4px 10px;font-size:12px" onclick="openVoucherTemplatesBox('PX')">Mẫu Xuất kho</button>
+        <button class="btn ${filterType === 'PN' ? 'btn-primary' : 'btn-secondary'}" style="padding:4px 10px;font-size:12px" onclick="openVoucherTemplatesBox('PN')">Mẫu Nhập kho</button>
+      </div>
+      <span style="font-size:12px;color:#475569">💡 Mẹo: Muốn lắp 5 đồng hồ → nhập <b>Số bộ = 5</b> rồi bấm <b>📤 Xuất kho</b>!</span>
+    </div>
+    <div style="max-height:420px;overflow-y:auto">
+      ${cardsHtml || `
+        <div style="text-align:center;padding:30px 16px;color:#64748b;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:8px">
+          <div style="font-size:28px;margin-bottom:6px">📦</div>
+          <b>Hộp Mẫu Vật Tư đang trống!</b>
+          <div style="font-size:12.5px;margin-top:4px">Khi lập Phiếu Xuất kho hoặc Nhập kho, chỉ cần bấm <b>💾 Lưu danh sách này làm Mẫu</b> (hoặc tick ô lưu mẫu) là lần sau bấm vào đây sẽ có sẵn ngay.</div>
+        </div>
+      `}
+    </div>
+  `, `
+    <button class="btn btn-secondary" onclick="closeModal()">Đóng</button>
+    <button class="btn btn-primary" onclick="closeModal(true);openVoucherModal('PX')">+ Lập Phiếu xuất kho mới</button>
+  `);
+}
+
+function useTemplateToCreateVoucher(tplId, targetType) {
+  const tpl = cachedVoucherTemplates.find((t) => Number(t.id) === Number(tplId));
+  if (!tpl) return;
+  const mult = Math.max(0.01, Number(document.getElementById(`tplMult_${tplId}`)?.value || 1));
+  const validItems = (tpl.items || []).filter((it) => it.exists);
+  if (validItems.length === 0) {
+    appAlert('Các vật tư trong mẫu này không còn trong danh mục!', 'Thông báo');
+    return;
+  }
+  const prefill = {
+    partner_id: tpl.partner_id || null,
+    note: `${tpl.note || tpl.name}${mult !== 1 ? ` (x${mult} bộ)` : ''}`,
+    items: validItems.map((it) => ({
+      product_id: it.product_id,
+      unit_id: it.unit_id,
+      conversion_rate: Number(it.conversion_rate || 1),
+      qty_input: Number((Number(it.qty_input || 1) * mult).toFixed(4)),
+      unit_price: Number(it.unit_price || 0),
+      location_id: it.location_id || null,
+      note: it.note || ''
+    }))
+  };
+  closeModal(true);
+  openVoucherModal(targetType || tpl.voucher_type || 'PX', prefill);
+  showToast(`📦 Đã mở phiếu với mẫu "${tpl.name}" (${prefill.items.length} vật tư${mult !== 1 ? ` × ${mult} bộ` : ''})!`);
+}
+
+async function deleteVoucherTemplateUI(id, name) {
+  if (!(await appConfirm(`Xóa mẫu "${name}" khỏi Hộp Mẫu Vật Tư?`, 'Xác nhận xóa mẫu'))) return;
+  await callApi(window.api.deleteVoucherTemplate(id));
+  showToast(`Đã xóa mẫu "${name}"!`);
+  openVoucherTemplatesBox('ALL');
 }
 
 // ===== BẢNG KÊ CHỨNG TỪ (TÌM NHANH + NHÂN BẢN + CHỌN MẪU IN) =====
@@ -1456,9 +1726,26 @@ async function saveUserPerm(id) {
 function openProductModal(editId = null) {
   const existing = editId ? state.master.products.find((p) => p.id === editId) : null;
   const firstConv = existing?.conversions?.[0] || null;
+  const customCols = state.master.customColumns || [];
+  const customObj = existing?.custom_fields_obj || {};
   const grpOpts = `<option value="">-- Chọn nhóm --</option>` + state.master.groups.map((g) => `<option value="${g.id}" ${existing?.group_id === g.id ? 'selected' : ''}>${escHtml(g.name)}</option>`).join('');
   const unitOpts = state.master.units.map((u) => `<option value="${u.id}" ${existing?.base_unit_id === u.id ? 'selected' : ''}>${escHtml(u.name)}</option>`).join('');
   const subUnitOpts = state.master.units.map((u) => `<option value="${u.id}" ${firstConv?.unit_id === u.id ? 'selected' : ''}>${escHtml(u.name)}</option>`).join('');
+
+  const customFieldsHtml = customCols.length > 0 ? `
+    <div style="margin-top:12px;padding:10px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px">
+      <b style="font-size:12.5px;color:#0369a1">Cột dữ liệu tùy chỉnh đã thêm (${customCols.length} cột)</b>
+      <div class="form-grid-2" style="margin-top:6px">
+        ${customCols.map((c) => `
+          <div class="form-group">
+            <label>${escHtml(c.label)}</label>
+            <input class="p-custom-field" data-col-key="${escHtml(c.col_key)}" type="${c.col_type === 'number' ? 'number' : 'text'}" step="any" value="${escHtml(customObj[c.col_key] ?? '')}" placeholder="Nhập ${escHtml(c.label)}..." />
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  ` : '';
+
   openModal(existing ? `Sửa Hàng hóa / Vật tư — ${existing.code}` : 'Thêm Hàng hóa / Vật tư mới', `
     <div class="form-grid-2">
       <div class="form-group"><label>Mã hàng *</label><input id="pCode" value="${escHtml(existing?.code || '')}" placeholder="VD: ONG-HDPE-63" /></div>
@@ -1467,9 +1754,12 @@ function openProductModal(editId = null) {
       <div class="form-group"><label>Nhóm hàng</label><select id="pGroup">${grpOpts}</select></div>
       <div class="form-group"><label>ĐVT gốc (nhỏ nhất) *</label><select id="pUnit">${unitOpts}</select></div>
       <div class="form-group"><label>Giá nhập tham khảo</label><input id="pPrice" type="number" value="${existing ? Number(existing.default_import_price || 0) : 0}" /></div>
+      <div class="form-group"><label>Giá bán tham khảo</label><input id="pExportPrice" type="number" value="${existing ? Number(existing.default_export_price || 0) : 0}" /></div>
       <div class="form-group"><label>Tồn tối thiểu (Min)</label><input id="pMin" type="number" value="${existing ? Number(existing.min_stock || 0) : 0}" /></div>
       <div class="form-group"><label>Tồn tối đa (Max)</label><input id="pMax" type="number" value="${existing ? Number(existing.max_stock || 0) : 0}" /></div>
+      <div class="form-group"><label>Ghi chú / Quy cách</label><input id="pNote" value="${escHtml(existing?.note || '')}" placeholder="VD: Nhựa Bình Minh, PN10..." /></div>
     </div>
+    ${customFieldsHtml}
     <div style="margin-top:12px;padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px">
       <b style="font-size:12.5px">Quy đổi ĐVT phụ (Tùy chọn — VD: 1 Cây = 4 Mét)</b>
       <div class="form-grid-2" style="margin-top:6px">
@@ -1485,6 +1775,11 @@ async function submitProduct(editId = null) {
   const subUnit = document.getElementById('pSubUnit').value;
   const subRate = Number(document.getElementById('pSubRate').value || 0);
   const conversions = subUnit && subRate > 0 ? [{ unit_id: Number(subUnit), conversion_rate: subRate }] : [];
+  const custom_fields_obj = { ...(existing?.custom_fields_obj || {}) };
+  document.querySelectorAll('.p-custom-field').forEach((el) => {
+    const k = el.getAttribute('data-col-key');
+    if (k) custom_fields_obj[k] = el.value.trim();
+  });
   await callApi(window.api.saveProduct({
     product: {
       id: editId || undefined,
@@ -1494,10 +1789,11 @@ async function submitProduct(editId = null) {
       group_id: document.getElementById('pGroup').value ? Number(document.getElementById('pGroup').value) : null,
       base_unit_id: Number(document.getElementById('pUnit').value),
       default_import_price: Number(document.getElementById('pPrice').value || 0),
-      default_export_price: existing ? Number(existing.default_export_price || 0) : 0,
+      default_export_price: Number(document.getElementById('pExportPrice')?.value || 0),
       min_stock: Number(document.getElementById('pMin').value || 0),
       max_stock: Number(document.getElementById('pMax').value || 0),
-      note: existing?.note || ''
+      note: document.getElementById('pNote')?.value.trim() || '',
+      custom_fields_obj
     },
     conversions
   }));
@@ -1509,6 +1805,7 @@ async function submitProduct(editId = null) {
 }
 
 let lastProdListQuery = '';
+let prodListInlineEdit = false;
 let lastProdListGroup = '';
 
 function openProductsList() {
@@ -1536,6 +1833,9 @@ function openProductsList() {
       <select id="plGroupSelect" style="min-width:200px" onchange="selectProdListGroup(this.value)">${grpOpts}</select>
       <button type="button" class="btn btn-primary" onclick="runProdListSearchNow()">🔍 Tìm</button>
       ${ungroupedCount > 0 ? `<button type="button" class="btn btn-secondary" title="Tự động xếp nhóm cho các vật tư chưa có nhóm" onclick="runAutoCategorizeProducts()">🪄 Tự phân nhóm (${ungroupedCount})</button>` : ''}
+      <button type="button" class="btn btn-secondary" style="background:#0284c7;color:#fff;border:none" onclick="openCustomColumnsModal()">➕ Thêm / Quản lý cột</button>
+      <button type="button" class="btn ${prodListInlineEdit ? 'btn-danger' : 'btn-primary'}" onclick="toggleProdInlineEdit()">${prodListInlineEdit ? '✖ Thoát sửa nhanh' : '✏️ Sửa nhanh trên bảng'}</button>
+      ${prodListInlineEdit ? `<button type="button" class="btn btn-success" onclick="saveProdInlineEdits()">💾 Lưu tất cả thay đổi</button>` : ''}
       <button type="button" class="btn btn-success" onclick="pushModalBack(() => openProductsList());openProductModal()">+ Thêm mới</button>
     </div>
     <div id="plGroupPills" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">${pillsHtml}</div>
@@ -1609,10 +1909,58 @@ function runProdListSearchNow() {
 
   const wrap = document.getElementById('plTableWrap');
   if (!wrap) return;
+  const customCols = state.master.customColumns || [];
+  const totalCols = 8 + customCols.length;
+  const customHeaders = customCols.map((c) => `<th>${escHtml(c.label)}</th>`).join('');
+
+  if (prodListInlineEdit) {
+    const unitOptions = state.master.units || [];
+    const groupOptions = state.master.groups || [];
+    wrap.innerHTML = `
+      <div style="margin-bottom:6px;padding:7px 10px;background:#fefce8;border:1px solid #fde047;border-radius:6px;font-size:12.5px;color:#854d0e">
+        ✏️ <b>Đang bật chế độ Sửa nhanh trên bảng:</b> Bạn có thể gõ sửa trực tiếp Tên, Nhóm, ĐVT, Giá nhập, Ghi chú và các Cột tùy chỉnh rồi bấm <b>💾 Lưu tất cả thay đổi</b>.
+      </div>
+      <div style="overflow-x:auto">
+      <table class="data-table">
+        <thead><tr><th>Mã</th><th>Tên vật tư</th><th>Nhóm</th><th>ĐVT</th><th class="num">Giá nhập</th><th class="num">Tồn</th><th>Ghi chú</th>${customHeaders}</tr></thead>
+        <tbody>${rows.map((p) => {
+          const cObj = p.custom_fields_obj || {};
+          return `
+          <tr class="pl-edit-row" data-prod-id="${p.id}">
+            <td><b>${escHtml(p.code)}</b></td>
+            <td><input class="pl-ed-name" value="${escHtml(p.name)}" style="min-width:170px;padding:3px 6px;font-size:12px" /></td>
+            <td>
+              <select class="pl-ed-group" style="padding:3px 5px;font-size:12px;max-width:140px">
+                <option value="">-- Chưa phân nhóm --</option>
+                ${groupOptions.map((g) => `<option value="${g.id}" ${Number(p.group_id) === Number(g.id) ? 'selected' : ''}>${escHtml(g.name)}</option>`).join('')}
+              </select>
+            </td>
+            <td>
+              <select class="pl-ed-unit" style="padding:3px 5px;font-size:12px">
+                ${unitOptions.map((u) => `<option value="${u.id}" ${Number(p.base_unit_id) === Number(u.id) ? 'selected' : ''}>${escHtml(u.name)}</option>`).join('')}
+              </select>
+            </td>
+            <td class="num"><input class="pl-ed-price" type="number" value="${Number(p.default_import_price || 0)}" style="width:95px;text-align:right;padding:3px 6px;font-size:12px" /></td>
+            <td class="num"><b>${fmtNum(p.current_stock)}</b></td>
+            <td><input class="pl-ed-note" value="${escHtml(p.note || '')}" style="min-width:120px;padding:3px 6px;font-size:12px" /></td>
+            ${customCols.map((c) => `
+              <td><input class="pl-ed-custom" data-col-key="${escHtml(c.col_key)}" type="${c.col_type === 'number' ? 'number' : 'text'}" step="any" value="${escHtml(cObj[c.col_key] ?? '')}" style="min-width:105px;padding:3px 6px;font-size:12px" /></td>
+            `).join('')}
+          </tr>`;
+        }).join('') || `<tr><td colspan="${totalCols}" style="text-align:center;color:#64748b">Không có vật tư nào phù hợp.</td></tr>`}</tbody>
+      </table>
+      </div>
+    `;
+    return;
+  }
+
   wrap.innerHTML = `
+    <div style="overflow-x:auto">
     <table class="data-table">
-      <thead><tr><th>Mã</th><th>Tên vật tư</th><th>Nhóm</th><th>ĐVT gốc</th><th class="num">Giá nhập</th><th class="num">Tồn hiện tại</th><th style="width:125px">Thao tác</th></tr></thead>
-      <tbody>${rows.map((p) => `
+      <thead><tr><th>Mã</th><th>Tên vật tư</th><th>Nhóm</th><th>ĐVT gốc</th><th class="num">Giá nhập</th><th class="num">Tồn hiện tại</th><th>Ghi chú</th>${customHeaders}<th style="width:125px">Thao tác</th></tr></thead>
+      <tbody>${rows.map((p) => {
+        const cObj = p.custom_fields_obj || {};
+        return `
         <tr>
           <td><b>${escHtml(p.code)}</b></td>
           <td>${escHtml(p.name)}</td>
@@ -1620,13 +1968,100 @@ function runProdListSearchNow() {
           <td>${escHtml(p.base_unit_name || '')}</td>
           <td class="num">${fmtNum(p.default_import_price)}</td>
           <td class="num"><b style="${Number(p.current_stock) < 0 ? 'color:#dc2626' : ''}">${fmtNum(p.current_stock)}</b></td>
+          <td style="font-size:12px;color:#475569;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(p.note || '')}">${escHtml(p.note || '')}</td>
+          ${customCols.map((c) => `<td class="${c.col_type === 'number' ? 'num' : ''}">${escHtml(cObj[c.col_key] ?? '')}</td>`).join('')}
           <td style="white-space:nowrap">
             <button class="btn btn-primary" style="padding:3px 8px;font-size:12px" onclick="pushModalBack(() => openProductsList());openProductModal(${p.id})">Sửa</button>
             <button class="btn btn-danger" style="padding:3px 8px;font-size:12px;margin-left:4px" onclick="deleteProductUI(${p.id}, '${escHtml(p.code).replace(/'/g, "\\'")}', '${escHtml(p.name).replace(/'/g, "\\'")}')">Xóa</button>
           </td>
-        </tr>`).join('') || '<tr><td colspan="7" style="text-align:center;color:#64748b">Không có vật tư nào phù hợp.</td></tr>'}</tbody>
+        </tr>`;
+      }).join('') || `<tr><td colspan="${totalCols}" style="text-align:center;color:#64748b">Không có vật tư nào phù hợp.</td></tr>`}</tbody>
     </table>
+    </div>
   `;
+}
+
+function toggleProdInlineEdit() {
+  prodListInlineEdit = !prodListInlineEdit;
+  openProductsList();
+}
+
+async function saveProdInlineEdits() {
+  const rowEls = [...document.querySelectorAll('.pl-edit-row')];
+  if (!rowEls.length) return;
+  const payload = rowEls.map((tr) => {
+    const custom_fields_obj = {};
+    tr.querySelectorAll('.pl-ed-custom').forEach((inp) => {
+      const k = inp.getAttribute('data-col-key');
+      if (k) custom_fields_obj[k] = inp.value.trim();
+    });
+    return {
+      id: Number(tr.getAttribute('data-prod-id')),
+      name: tr.querySelector('.pl-ed-name')?.value.trim() || '',
+      group_id: tr.querySelector('.pl-ed-group')?.value ? Number(tr.querySelector('.pl-ed-group').value) : null,
+      base_unit_id: Number(tr.querySelector('.pl-ed-unit')?.value || 0),
+      default_import_price: Number(tr.querySelector('.pl-ed-price')?.value || 0),
+      note: tr.querySelector('.pl-ed-note')?.value.trim() || '',
+      custom_fields_obj,
+    };
+  });
+  const res = await callApi(window.api.bulkUpdateProducts(payload));
+  prodListInlineEdit = false;
+  state.masterDirty = true;
+  await refreshGlobalState(true);
+  showToast(`💾 Đã lưu chỉnh sửa cho ${res.updated || payload.length} mặt hàng!`);
+  openProductsList();
+}
+
+function openCustomColumnsModal() {
+  const cols = state.master.customColumns || [];
+  pushModalBack(() => openProductsList());
+  openModal('Quản lý & Thêm cột dữ liệu Hàng hóa', `
+    <div style="padding:10px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px;margin-bottom:12px">
+      <div style="font-weight:700;color:#0369a1;margin-bottom:6px">➕ Thêm cột dữ liệu mới</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <input id="newCustomColLabel" style="flex:1;min-width:200px" placeholder="VD: Giá trị thực tế, Xuất xứ, Hãng SX, Vị trí kệ..." />
+        <select id="newCustomColType" style="width:140px">
+          <option value="text">Dạng chữ (Text)</option>
+          <option value="number">Dạng số (Number)</option>
+        </select>
+        <button class="btn btn-success" onclick="submitNewCustomColumn()">+ Thêm cột</button>
+      </div>
+    </div>
+    <table class="data-table">
+      <thead><tr><th>Tên cột hiển thị</th><th>Kiểu dữ liệu</th><th>Mã cột</th><th style="width:90px">Xóa</th></tr></thead>
+      <tbody>
+        ${cols.map((c) => `
+          <tr>
+            <td><b>${escHtml(c.label)}</b></td>
+            <td>${c.col_type === 'number' ? 'Số' : 'Chữ'}</td>
+            <td><code>${escHtml(c.col_key)}</code></td>
+            <td><button class="btn btn-danger" style="padding:3px 8px;font-size:12px" onclick="deleteCustomColumnUI('${escHtml(c.col_key)}', '${escHtml(c.label).replace(/'/g, "\\'")}')">Xóa</button></td>
+          </tr>
+        `).join('') || '<tr><td colspan="4" style="text-align:center;color:#64748b">Chưa có cột tùy chỉnh nào. Hãy thêm cột mới ở trên!</td></tr>'}
+      </tbody>
+    </table>
+  `, `<button class="btn btn-secondary" onclick="closeModal()">Quay lại Danh sách</button>`);
+}
+
+async function submitNewCustomColumn() {
+  const label = document.getElementById('newCustomColLabel')?.value.trim();
+  const col_type = document.getElementById('newCustomColType')?.value || 'text';
+  if (!label) { await appAlert('Vui lòng nhập tên cột dữ liệu!', 'Thiếu thông tin'); return; }
+  await callApi(window.api.saveCustomColumn({ label, col_type }));
+  state.masterDirty = true;
+  await refreshGlobalState(true);
+  showToast(`Đã thêm cột "${label}"!`);
+  openCustomColumnsModal();
+}
+
+async function deleteCustomColumnUI(colKey, label) {
+  if (!(await appConfirm(`Xóa cột dữ liệu "${label}" khỏi bảng hàng hóa?`, 'Xác nhận xóa cột'))) return;
+  await callApi(window.api.deleteCustomColumn(colKey));
+  state.masterDirty = true;
+  await refreshGlobalState(true);
+  showToast(`Đã xóa cột "${label}"!`);
+  openCustomColumnsModal();
 }
 
 const filterProdListTable = debounce(() => runProdListSearchNow(), 120);
@@ -1934,23 +2369,310 @@ async function restoreLocalNow() {
   if (!(await appConfirm('Phục hồi dữ liệu sẽ thay thế CSDL hiện tại (tự động sao lưu dự phòng bản cũ). Tiếp tục?'))) return;
   if (await callApi(window.api.restoreLocalNow())) { state.masterDirty = true; showToast('Phục hồi thành công!'); switchModule('home'); }
 }
+let excelWizardState = null;
+
+const EXCEL_FIELD_OPTIONS = [
+  { key: 'ignore', label: '— Bỏ qua cột này —' },
+  { key: 'stt', label: 'STT (lọc dòng tiêu đề / tổng)' },
+  { key: 'code', label: 'Mã hàng / Mã vật tư' },
+  { key: 'name', label: 'Tên hàng hóa / Vật tư (*)' },
+  { key: 'unit', label: 'Đơn vị tính (ĐVT)' },
+  { key: 'group', label: 'Nhóm hàng hóa' },
+  { key: 'min', label: 'Tồn tối thiểu (Min)' },
+  { key: 'max', label: 'Tồn tối đa (Max)' },
+  { key: 'importPrice', label: 'Đơn giá nhập / Giá vốn' },
+  { key: 'newImportPrice', label: 'Đơn giá mới nhập' },
+  { key: 'exportPrice', label: 'Đơn giá bán' },
+  { key: 'exportPriceVat', label: 'Đơn giá bán (có VAT)' },
+  { key: 'openQty', label: 'Số lượng đầu kỳ' },
+  { key: 'openAmt', label: 'Giá trị đầu kỳ' },
+  { key: 'inQty', label: 'Số lượng nhập trong kỳ' },
+  { key: 'inAmt', label: 'Giá trị nhập trong kỳ' },
+  { key: 'outQty', label: 'Số lượng xuất trong kỳ' },
+  { key: 'outAmt', label: 'Giá trị xuất trong kỳ' },
+  { key: 'closeQty', label: 'Số lượng tồn cuối' },
+  { key: 'closeAmt', label: 'Giá trị tồn cuối' },
+  { key: 'actualQty', label: 'Số lượng thực tế còn lại' },
+  { key: 'actualAmt', label: 'Giá trị vật tư thực tế còn lại' },
+  { key: 'note', label: 'Ghi chú / Quy cách / Thông tin thêm' },
+];
+
 async function importProductsExcel() {
-  const res = await callApi(window.api.importProductsExcel());
+  showToast('Đang đọc file Excel & tự động nhận diện cột...');
+  const info = await callApi(window.api.pickAndInspectExcel({ useAi: true }));
+  if (!info) return;
+  excelWizardState = {
+    ...info,
+    warehouseId: state.activeWarehouseId || state.master.warehouses[0]?.id || null,
+    importOptions: {
+      allowInsert: true,
+      allowUpdateMissing: true,
+      autoCategorize: true,
+      autoImportStock: true,
+    }
+  };
+  renderExcelImportWizardModal();
+}
+
+function renderExcelImportWizardModal() {
+  const st = excelWizardState;
+  if (!st) return;
+
+  const sheetOpts = (st.sheetNames || [st.sheetName]).map((sn) =>
+    `<option value="${escHtml(sn)}" ${sn === st.sheetName ? 'selected' : ''}>${escHtml(sn)}</option>`
+  ).join('');
+  const whOpts = (state.master.warehouses || []).map((w) =>
+    `<option value="${w.id}" ${Number(w.id) === Number(st.warehouseId) ? 'selected' : ''}>${escHtml(w.code)} - ${escHtml(w.name)}</option>`
+  ).join('');
+
+  const enabledCount = st.detectedColumns.filter((c) => c.enabled && c.fieldKey !== 'ignore').length;
+  const allRecognizedChecked = st.detectedColumns.length > 0 && st.detectedColumns.every((c) => c.enabled);
+
+  const aiBadge = st.aiUsed
+    ? `<span style="background:#f3e8ff;color:#6d28d9;padding:3px 9px;border-radius:12px;font-size:12px;font-weight:700">✨ AI đã hỗ trợ phân tích${st.aiSummary ? `: ${escHtml(st.aiSummary)}` : ''}</span>`
+    : `<span style="background:#e0f2fe;color:#0369a1;padding:3px 9px;border-radius:12px;font-size:12px;font-weight:700">⚡ Tự động nhận diện Offline (${enabledCount}/${st.detectedColumns.length} cột)</span>`;
+
+  const dynamicCustomOpts = (state.master.customColumns || []).map((c) => ({
+    key: `custom:${c.col_key}`,
+    label: `Cột tùy chỉnh: ${c.label}`,
+  }));
+  const allFieldOpts = [...EXCEL_FIELD_OPTIONS, ...dynamicCustomOpts];
+
+  const rowsHtml = st.detectedColumns.map((col, idx) => {
+    const optsHtml = allFieldOpts.map((o) =>
+      `<option value="${o.key}" ${o.key === col.fieldKey ? 'selected' : ''}>${escHtml(o.label)}</option>`
+    ).join('');
+    const sampleText = (col.sampleValues || []).slice(0, 3).map((v) => escHtml(v)).join(' &nbsp;|&nbsp; ') || '<i style="color:#94a3b8">(trống)</i>';
+    const srcTag = col.source === 'ai'
+      ? '<span style="background:#ede9fe;color:#6d28d9;font-size:10px;padding:1px 6px;border-radius:8px;margin-left:4px;font-weight:700">AI</span>'
+      : (col.source === 'rule' ? '<span style="background:#dcfce7;color:#15803d;font-size:10px;padding:1px 6px;border-radius:8px;margin-left:4px;font-weight:700">Tự nhận</span>' : '');
+    const rowBg = col.enabled && col.fieldKey !== 'ignore' ? '#ffffff' : '#f8fafc';
+    return `
+      <tr style="background:${rowBg}">
+        <td style="text-align:center;width:42px">
+          <input type="checkbox" ${col.enabled ? 'checked' : ''} onchange="toggleExcelWizardCol(${idx}, this.checked)" style="width:16px;height:16px;cursor:pointer">
+        </td>
+        <td>
+          <b>Cột ${escHtml(col.colLetter)}</b> — ${escHtml(col.headerText)}${srcTag}
+          <div style="font-size:11px;color:#64748b;margin-top:2px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${(col.sampleValues || []).map((v) => escHtml(v)).join(' | ')}">Mẫu: ${sampleText}</div>
+        </td>
+        <td style="width:255px">
+          <select class="form-control" style="padding:5px 8px;font-size:12px" onchange="changeExcelWizardField(${idx}, this.value)">
+            ${optsHtml}
+          </select>
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  const bodyHtml = `
+    <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:10px;padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px">
+      <div style="font-size:13px">
+        <div>📄 <b>${escHtml(st.fileName)}</b> (${st.totalDataRows || 0} dòng dữ liệu)</div>
+        <div style="margin-top:5px">${aiBadge}</div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <label style="font-size:12px">Sheet:
+          <select id="xlWizSheet" onchange="changeExcelWizardSheet(this.value)" style="padding:4px 8px;border-radius:6px;border:1px solid #cbd5e1">${sheetOpts}</select>
+        </label>
+        <label style="font-size:12px">Kho nhập tồn:
+          <select id="xlWizWh" onchange="excelWizardState.warehouseId = Number(this.value)" style="padding:4px 8px;border-radius:6px;border:1px solid #cbd5e1">${whOpts}</select>
+        </label>
+        <button class="btn btn-secondary" style="padding:5px 10px;font-size:12px;background:#7c3aed;color:#fff;border:none" onclick="reanalyzeExcelWithAi()">✨ AI phân tích lại cột</button>
+      </div>
+    </div>
+
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;flex-wrap:wrap;gap:8px">
+      <label style="display:flex;align-items:center;gap:6px;font-weight:700;font-size:13px;cursor:pointer">
+        <input type="checkbox" ${allRecognizedChecked ? 'checked' : ''} onchange="toggleAllExcelWizardCols(this.checked)" style="width:16px;height:16px">
+        Chọn tất cả các cột trong file Excel (${enabledCount}/${st.detectedColumns.length} cột đang chọn)
+      </label>
+      <button class="btn btn-secondary" style="padding:4px 10px;font-size:12px" onclick="selectOnlyRecognizedExcelCols()">Chỉ chọn các cột đã nhận diện</button>
+    </div>
+
+    <div style="max-height:290px;overflow-y:auto;border:1px solid #cbd5e1;border-radius:8px">
+      <table class="data-table" style="margin:0">
+        <thead>
+          <tr>
+            <th style="width:42px;text-align:center">Chọn</th>
+            <th>Cột trong file Excel &amp; dữ liệu mẫu</th>
+            <th style="width:255px">Đưa vào thông tin phần mềm</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml || '<tr><td colspan="3" style="text-align:center">Không tìm thấy cột dữ liệu nào trong sheet này.</td></tr>'}</tbody>
+      </table>
+    </div>
+
+    <div style="margin-top:10px;padding:10px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;font-size:12.5px">
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" ${st.importOptions.allowInsert ? 'checked' : ''} onchange="excelWizardState.importOptions.allowInsert = this.checked">
+        Tự thêm vật tư mới còn thiếu
+      </label>
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" ${st.importOptions.allowUpdateMissing ? 'checked' : ''} onchange="excelWizardState.importOptions.allowUpdateMissing = this.checked">
+        Tự bổ sung thông tin thiếu cho hàng đã có
+      </label>
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" ${st.importOptions.autoCategorize ? 'checked' : ''} onchange="excelWizardState.importOptions.autoCategorize = this.checked">
+        Tự động phân nhóm vật tư
+      </label>
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" ${st.importOptions.autoImportStock ? 'checked' : ''} onchange="excelWizardState.importOptions.autoImportStock = this.checked">
+        Tự lập phiếu Tồn đầu kỳ (DK) cho hàng thiếu tồn
+      </label>
+    </div>
+  `;
+
+  openModal(
+    'Rà soát cột & Chọn thông tin Import Excel (Hỗ trợ AI)',
+    bodyHtml,
+    `<button class="btn btn-secondary" onclick="closeModal()">Hủy</button>
+     <button class="btn btn-primary" onclick="confirmExecuteExcelImport()">🚀 Tiến hành Import (${enabledCount} cột)</button>`
+  );
+}
+
+function toggleExcelWizardCol(idx, checked) {
+  const col = excelWizardState?.detectedColumns?.[idx];
+  if (!col) return;
+  col.enabled = checked;
+  if (checked && col.fieldKey === 'ignore') {
+    col.fieldKey = 'note';
+  }
+  renderExcelImportWizardModal();
+}
+
+function changeExcelWizardField(idx, fieldKey) {
+  const col = excelWizardState?.detectedColumns?.[idx];
+  if (!col) return;
+  col.fieldKey = fieldKey;
+  col.enabled = fieldKey !== 'ignore';
+  renderExcelImportWizardModal();
+}
+
+function toggleAllExcelWizardCols(checked) {
+  if (!excelWizardState) return;
+  for (const col of excelWizardState.detectedColumns) {
+    col.enabled = checked;
+    if (checked && col.fieldKey === 'ignore') {
+      col.fieldKey = 'note';
+    }
+  }
+  renderExcelImportWizardModal();
+}
+
+function selectOnlyRecognizedExcelCols() {
+  if (!excelWizardState) return;
+  for (const col of excelWizardState.detectedColumns) {
+    col.enabled = col.fieldKey !== 'ignore';
+  }
+  renderExcelImportWizardModal();
+}
+
+async function changeExcelWizardSheet(sheetName) {
+  if (!excelWizardState) return;
+  showToast(`Đang đọc sheet "${sheetName}"...`);
+  const info = await callApi(window.api.inspectExcelSheet({
+    filePath: excelWizardState.filePath,
+    sheetName,
+    useAi: true,
+  }));
+  if (!info) return;
+  excelWizardState = {
+    ...excelWizardState,
+    ...info,
+  };
+  renderExcelImportWizardModal();
+}
+
+async function reanalyzeExcelWithAi() {
+  if (!excelWizardState) return;
+  showToast('✨ Đang nhờ AI phân tích lại toàn bộ cột Excel...');
+  const info = await callApi(window.api.inspectExcelSheet({
+    filePath: excelWizardState.filePath,
+    sheetName: excelWizardState.sheetName,
+    useAi: true,
+    forceAi: true,
+  }));
+  if (!info) return;
+  excelWizardState = {
+    ...excelWizardState,
+    ...info,
+  };
+  if (!info.aiUsed) {
+    showToast('Chưa cấu hình Gemini API Key hoặc đang offline — đang dùng bộ nhận diện Offline.');
+  } else {
+    showToast('✨ AI đã hoàn tất phân tích & ánh xạ cột!');
+  }
+  renderExcelImportWizardModal();
+}
+
+async function confirmExecuteExcelImport() {
+  const st = excelWizardState;
+  if (!st) return;
+  const hasNameCol = st.detectedColumns.some((c) => c.enabled && c.fieldKey === 'name');
+  if (!hasNameCol) {
+    await appAlert('Vui lòng tick chọn ít nhất 1 cột làm "Tên hàng hóa / Vật tư (*)" trước khi Import.', 'Thiếu cột Tên hàng hóa');
+    return;
+  }
+
+  const res = await callApi(window.api.executeExcelImport({
+    filePath: st.filePath,
+    sheetName: st.sheetName,
+    dataStartRow: st.dataStartRow,
+    warehouseId: st.warehouseId,
+    selectedColumns: st.detectedColumns,
+    importOptions: st.importOptions,
+  }));
   if (!res) return;
+
   state.masterDirty = true;
   await refreshGlobalState(true);
-  if (typeof res === 'object') {
-    const lines = [
-      `Sheet đã đọc: ${res.sheetName || 'Sheet1'}`,
-      `• Thêm mới: ${res.inserted} vật tư (tự sinh mã hàng nếu chưa có)`,
-      `• Cập nhật giá mới: ${res.updated} vật tư đã tồn tại`,
-      res.unitsCreated > 0 ? `• Tự tạo thêm: ${res.unitsCreated} đơn vị tính mới` : ''
-    ].filter(Boolean).join('\n');
-    await appAlert(lines, 'Import bảng giá Excel thành công');
-  } else {
-    showToast(`Đã nhập ${res} mã hàng từ Excel!`);
-  }
+  showExcelImportAuditReport(res);
   switchModule(state.currentModule);
+}
+
+function showExcelImportAuditReport(res) {
+  const summaryRows = [
+    `<li><b>File / Sheet:</b> ${escHtml(res.fileName || '')} (${escHtml(res.sheetName || 'Sheet1')})${res.warehouseName ? ` → Kho: <b>${escHtml(res.warehouseName)}</b>` : ''}</li>`,
+    `<li><b>Thêm mới vật tư còn thiếu:</b> <span style="color:#15803d;font-weight:700">${res.inserted || 0}</span> mặt hàng</li>`,
+    `<li><b>Rà soát &amp; bổ sung thông tin thiếu:</b> <span style="color:#1d4ed8;font-weight:700">${res.updated || 0}</span> mặt hàng đã có (${res.fieldsFilledCount || 0} trường dữ liệu được điền tự động)</li>`,
+    res.autoCategorized > 0 ? `<li><b>Tự động phân nhóm vật tư:</b> <b>${res.autoCategorized}</b> mặt hàng</li>` : '',
+    res.unitsCreated > 0 ? `<li><b>Tự tạo đơn vị tính mới:</b> <b>${res.unitsCreated}</b> ĐVT</li>` : '',
+    res.derivedPriceCount > 0 ? `<li><b>Tự tính đơn giá bình quân (Giá trị ÷ Số lượng):</b> <b>${res.derivedPriceCount}</b> mặt hàng</li>` : '',
+    res.stockVoucherNo
+      ? `<li><b>Tự động nhập tồn kho còn thiếu:</b> Đã lập phiếu Tồn đầu kỳ <b>${escHtml(res.stockVoucherNo)}</b> gồm <b>${res.stockImportedCount}</b> mặt hàng (Tổng SL: <b>${fmtNum(res.stockImportedTotalQty)}</b>, Tổng giá trị: <b>${fmtMoney(res.stockImportedTotalAmt)} đ</b>)</li>`
+      : (res.isNxtFile ? `<li><b>Tồn kho:</b> Không có mặt hàng mới nào cần lập phiếu bổ sung tồn đầu kỳ.</li>` : '')
+  ].filter(Boolean).join('');
+
+  let warnHtml = '';
+  if (res.negativeCount > 0) {
+    warnHtml += `
+      <div style="margin-top:10px;padding:10px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca">
+        <div style="font-weight:700;color:#b91c1c;margin-bottom:4px">⚠️ Phát hiện ${res.negativeCount} dòng tồn kho/giá trị âm trong file Excel (không tự nhập âm):</div>
+        <div style="font-size:12px;color:#7f1d1d">${res.negativeSample.map((x) => `• <b>${escHtml(x.code)}</b> (${escHtml(x.name)}): SL ${fmtNum(x.qty)}, Giá trị ${fmtMoney(x.amt)} đ`).join('<br>')}${res.negativeCount > res.negativeSample.length ? `<br><i>...và ${res.negativeCount - res.negativeSample.length} dòng khác</i>` : ''}</div>
+      </div>`;
+  }
+  if (res.stockDiffCount > 0) {
+    warnHtml += `
+      <div style="margin-top:10px;padding:10px;border-radius:8px;background:#fffbeb;border:1px solid #fde68a">
+        <div style="font-weight:700;color:#92400e;margin-bottom:4px">ℹ️ ${res.stockDiffCount} mặt hàng đã có tồn kho trong phần mềm (giữ nguyên để tránh cộng dồn):</div>
+        <div style="font-size:12px;color:#78350f">${res.stockDiffSample.map((x) => `• <b>${escHtml(x.code)}</b>: Phần mềm đang tồn ${fmtNum(x.dbStock)} / Excel ghi ${fmtNum(x.excelStock)}`).join('<br>')}${res.stockDiffCount > res.stockDiffSample.length ? `<br><i>...và ${res.stockDiffCount - res.stockDiffSample.length} mặt hàng khác</i>` : ''}</div>
+      </div>`;
+  }
+  if (res.missingPriceCount > 0) {
+    warnHtml += `
+      <div style="margin-top:10px;padding:10px;border-radius:8px;background:#f8fafc;border:1px solid #cbd5e1">
+        <div style="font-weight:700;color:#334155;margin-bottom:4px">📋 ${res.missingPriceCount} mặt hàng chưa có đơn giá (file Excel đang để 0 đ):</div>
+        <div style="font-size:12px;color:#475569">${res.missingPriceSample.map((x) => `• <b>${escHtml(x.code)}</b> — ${escHtml(x.name)}`).join('<br>')}${res.missingPriceCount > res.missingPriceSample.length ? `<br><i>...và ${res.missingPriceCount - res.missingPriceSample.length} mặt hàng khác</i>` : ''}</div>
+      </div>`;
+  }
+
+  openModal('Kết quả rà soát & Import Excel thông minh', `
+    <div style="line-height:1.6">
+      <ul style="margin:0;padding-left:18px">${summaryRows}</ul>
+      ${warnHtml}
+    </div>
+  `, `<button class="btn btn-secondary" onclick="closeModal()">Đóng</button><button class="btn btn-primary" onclick="closeModal(true);openProductsList()">📋 Mở bảng hàng hóa để chỉnh sửa / thêm cột</button>`);
 }
 
 async function openGitHubModal() {

@@ -5,7 +5,7 @@ const fs = require('fs');
 const WarehouseDB = require('./database');
 const GitHubSyncService = require('./githubSync');
 const AiAssistantService = require('./aiService');
-const { exportTableToExcel, importProductsFromExcel } = require('./excelService');
+const { exportTableToExcel, importProductsFromExcel, inspectExcelFile } = require('./excelService');
 
 let mainWindow;
 let db;
@@ -19,6 +19,46 @@ const localBackupDir = path.join(dataDir, 'backups');
 const safeVaultDir = path.join(dataDir, 'safe_vault');
 const githubConfigPath = path.join(dataDir, 'github_sync.json');
 const aiConfigPath = path.join(dataDir, 'ai_config.json');
+const usersMirrorPath = path.join(dataDir, 'users_mirror.json');
+
+function saveLocalUsersMirror() {
+  try {
+    if (!db) return null;
+    const snap = db.exportUsersSnapshot();
+    fs.writeFileSync(usersMirrorPath, JSON.stringify(snap, null, 2), 'utf8');
+    return snap;
+  } catch {
+    return null;
+  }
+}
+
+function mergeLocalUsersMirror() {
+  try {
+    if (!db || !fs.existsSync(usersMirrorPath)) return;
+    const snap = JSON.parse(fs.readFileSync(usersMirrorPath, 'utf8'));
+    db.mergeUsersSnapshot(snap);
+  } catch {}
+}
+
+async function persistAndSyncUsers(reason = 'register') {
+  const snap = saveLocalUsersMirror();
+  if (!snap || !githubSync) return;
+  try {
+    await githubSync.backupUsersToGitHub(snap);
+  } catch {}
+  runSilentGitHubAutoSync(reason).catch(() => {});
+}
+
+async function syncUsersFromCloudOnStartup() {
+  if (!db || !githubSync) return;
+  try {
+    const remoteSnap = await githubSync.restoreUsersFromGitHub();
+    if (remoteSnap) {
+      const res = db.mergeUsersSnapshot(remoteSnap);
+      if (res.merged > 0) saveLocalUsersMirror();
+    }
+  } catch {}
+}
 
 function initServices() {
   fs.mkdirSync(dataDir, { recursive: true });
@@ -27,6 +67,8 @@ function initServices() {
   db = new WarehouseDB(dbPath);
   githubSync = new GitHubSyncService(githubConfigPath, safeStorage);
   aiService = new AiAssistantService(aiConfigPath, safeStorage);
+  mergeLocalUsersMirror();
+  saveLocalUsersMirror();
 }
 
 function sendUpdateStatus(payload) {
@@ -64,6 +106,7 @@ function setupAutoUpdater() {
     // Tự động cài đặt im lặng và mở lại app ngay, không cần bấm xác nhận
     setTimeout(() => {
       try {
+        saveLocalUsersMirror();
         if (db && db.db) db.db.pragma('wal_checkpoint(TRUNCATE)');
       } catch {}
       autoUpdater.quitAndInstall(true, true);
@@ -152,6 +195,7 @@ function registerIpcHandlers() {
   });
   safeHandle('auth:register', (payload) => {
     activeSessionUser = db.registerUser(payload);
+    persistAndSyncUsers('register').catch(() => {});
     return activeSessionUser;
   });
   safeHandle('auth:logout', () => {
@@ -164,7 +208,11 @@ function registerIpcHandlers() {
     return activeSessionUser;
   });
   safeHandle('auth:listUsers', () => db.getAllUsers());
-  safeHandle('auth:updateUser', (payload) => db.updateUserPermissions(payload, currentUsername()));
+  safeHandle('auth:updateUser', (payload) => {
+    const res = db.updateUserPermissions(payload, currentUsername());
+    persistAndSyncUsers('update_user').catch(() => {});
+    return res;
+  });
 
   // Hệ thống
   safeHandle('sys:getCompanyInfo', () => db.getCompanyInfo());
@@ -198,6 +246,8 @@ function registerIpcHandlers() {
       if (fs.existsSync(dbPath + suffix)) fs.unlinkSync(dbPath + suffix);
     }
     db = new WarehouseDB(dbPath);
+    mergeLocalUsersMirror();
+    saveLocalUsersMirror();
     return true;
   });
 
@@ -219,6 +269,8 @@ function registerIpcHandlers() {
       await githubSync.restoreFromGitHub(repoFilePath, dbPath, localBackupDir);
     } finally {
       db = new WarehouseDB(dbPath);
+      mergeLocalUsersMirror();
+      saveLocalUsersMirror();
     }
     return true;
   });
@@ -278,6 +330,8 @@ function registerIpcHandlers() {
       }
     } finally {
       db = new WarehouseDB(dbPath);
+      mergeLocalUsersMirror();
+      saveLocalUsersMirror();
     }
     return true;
   });
@@ -302,12 +356,18 @@ function registerIpcHandlers() {
       return await githubSync.pullLatestFromGitHub(dbPath, localBackupDir);
     } finally {
       db = new WarehouseDB(dbPath);
+      mergeLocalUsersMirror();
+      saveLocalUsersMirror();
     }
   });
 
   // Danh mục
   safeHandle('master:getAll', (whId) => db.getMasterData(whId || null));
   safeHandle('master:saveProduct', ({ product, conversions }) => db.saveProduct(product, conversions, currentUsername()));
+  safeHandle('master:getCustomColumns', () => db.getCustomColumns());
+  safeHandle('master:saveCustomColumn', (col) => db.saveCustomColumn(col, currentUsername()));
+  safeHandle('master:deleteCustomColumn', (colKey) => db.deleteCustomColumn(colKey, currentUsername()));
+  safeHandle('master:bulkUpdateProducts', (items) => db.bulkUpdateProducts(items, currentUsername()));
   safeHandle('master:deleteProduct', (id) => db.deleteProduct(id, currentUsername()));
   safeHandle('master:renameProductCode', ({ productId, newCode }) => db.renameProductCode(productId, newCode, currentUsername()));
   safeHandle('master:savePartner', (p) => db.savePartner(p, currentUsername()));
@@ -328,6 +388,9 @@ function registerIpcHandlers() {
 
   // Chứng từ & Tính giá vốn
   safeHandle('voucher:create', (payload) => db.createVoucher(payload, currentUsername()));
+  safeHandle('template:list', (voucherType) => db.getVoucherTemplates(voucherType || null));
+  safeHandle('template:save', (payload) => db.saveVoucherTemplate(payload, currentUsername()));
+  safeHandle('template:delete', (id) => db.deleteVoucherTemplate(id, currentUsername()));
   safeHandle('voucher:update', ({ id, payload }) => db.updateVoucher(id, payload, currentUsername()));
   safeHandle('voucher:delete', (id) => db.deleteVoucher(id, currentUsername()));
   safeHandle('voucher:list', (filters) => db.getVouchers(filters));
@@ -354,14 +417,46 @@ function registerIpcHandlers() {
     return filePath;
   });
 
-  safeHandle('excel:importProducts', async () => {
+  safeHandle('excel:importProducts', async (opts = {}) => {
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-      title: 'Chọn file Excel Danh mục / Bảng giá Vật tư (.xlsx, .xls)',
+      title: 'Chọn file Excel Danh mục / Bảng giá / Báo cáo NXT (.xlsx, .xls)',
       filters: [{ name: 'Excel Workbook', extensions: ['xlsx', 'xls'] }],
       properties: ['openFile']
     });
     if (canceled || !filePaths.length) return null;
-    return importProductsFromExcel(filePaths[0], db, 'admin');
+    const actor = activeSessionUser?.username || 'admin';
+    return importProductsFromExcel(filePaths[0], db, actor, { warehouseId: opts?.warehouseId || null });
+  });
+
+  safeHandle('excel:pickAndInspect', async (opts = {}) => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: 'Chọn file Excel cần rà soát & Import (.xlsx, .xls)',
+      filters: [{ name: 'Excel Workbook', extensions: ['xlsx', 'xls'] }],
+      properties: ['openFile']
+    });
+    if (canceled || !filePaths.length) return null;
+    return inspectExcelFile(filePaths[0], {
+      aiService,
+      useAi: opts?.useAi !== false,
+      forceAi: !!opts?.forceAi,
+    });
+  });
+
+  safeHandle('excel:inspectSheet', async ({ filePath, sheetName, useAi = true, forceAi = false } = {}) => {
+    if (!filePath) throw new Error('Thiếu đường dẫn file Excel!');
+    return inspectExcelFile(filePath, { sheetName, aiService, useAi, forceAi });
+  });
+
+  safeHandle('excel:executeImport', async (payload = {}) => {
+    if (!payload.filePath) throw new Error('Thiếu đường dẫn file Excel!');
+    const actor = activeSessionUser?.username || 'admin';
+    return importProductsFromExcel(payload.filePath, db, actor, {
+      warehouseId: payload.warehouseId || null,
+      sheetName: payload.sheetName || null,
+      dataStartRow: payload.dataStartRow,
+      selectedColumns: payload.selectedColumns || null,
+      importOptions: payload.importOptions || {},
+    });
   });
 
   // Trợ lý Kho AI (Gemini API)
@@ -427,6 +522,7 @@ app.whenReady().then(() => {
   createWindow();
   setupAutoUpdater();
   setupAutoGitHubSync();
+  setTimeout(() => { syncUsersFromCloudOnStartup().catch(() => {}); }, 2500);
 });
 
 app.on('before-quit', (event) => {

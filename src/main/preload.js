@@ -48,6 +48,10 @@ contextBridge.exposeInMainWorld('api', {
   // Danh mục
   getMasterData: (whId) => ipcRenderer.invoke('master:getAll', whId),
   saveProduct: (payload) => ipcRenderer.invoke('master:saveProduct', payload),
+  getCustomColumns: () => ipcRenderer.invoke('master:getCustomColumns'),
+  saveCustomColumn: (col) => ipcRenderer.invoke('master:saveCustomColumn', col),
+  deleteCustomColumn: (colKey) => ipcRenderer.invoke('master:deleteCustomColumn', colKey),
+  bulkUpdateProducts: (items) => ipcRenderer.invoke('master:bulkUpdateProducts', items),
   deleteProduct: (id) => ipcRenderer.invoke('master:deleteProduct', id),
   renameProductCode: (payload) => ipcRenderer.invoke('master:renameProductCode', payload),
   savePartner: (p) => ipcRenderer.invoke('master:savePartner', p),
@@ -62,6 +66,9 @@ contextBridge.exposeInMainWorld('api', {
 
   // Chứng từ & Tính giá vốn
   createVoucher: (payload) => ipcRenderer.invoke('voucher:create', payload),
+  listVoucherTemplates: (voucherType) => ipcRenderer.invoke('template:list', voucherType || null),
+  saveVoucherTemplate: (payload) => ipcRenderer.invoke('template:save', payload),
+  deleteVoucherTemplate: (id) => ipcRenderer.invoke('template:delete', id),
   updateVoucher: (id, payload) => ipcRenderer.invoke('voucher:update', { id, payload }),
   deleteVoucher: (id) => ipcRenderer.invoke('voucher:delete', id),
   listVouchers: (filters) => ipcRenderer.invoke('voucher:list', filters),
@@ -77,7 +84,10 @@ contextBridge.exposeInMainWorld('api', {
 
   // Excel & In
   exportExcel: (payload) => ipcRenderer.invoke('excel:export', payload),
-  importProductsExcel: () => ipcRenderer.invoke('excel:importProducts'),
+  importProductsExcel: (opts) => ipcRenderer.invoke('excel:importProducts', opts || {}),
+  pickAndInspectExcel: (opts) => ipcRenderer.invoke('excel:pickAndInspect', opts || {}),
+  inspectExcelSheet: (payload) => ipcRenderer.invoke('excel:inspectSheet', payload || {}),
+  executeExcelImport: (payload) => ipcRenderer.invoke('excel:executeImport', payload || {}),
   printCurrent: (options) => ipcRenderer.invoke('app:printCurrent', options),
 
   // Trợ lý Kho AI (Gemini)

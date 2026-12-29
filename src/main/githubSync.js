@@ -491,6 +491,55 @@ class GitHubSyncService {
     this._writeLockCache({ ...payload, source: 'sync_repo' });
     return payload;
   }
+
+  // ===== TỰ ĐỘNG SAO LƯU & ĐỒNG BỘ TÀI KHOẢN NHÂN VIÊN =====
+  async restoreUsersFromGitHub() {
+    const cfg = this.loadConfig();
+    if (!cfg.owner || !cfg.repo || !cfg.token) return null;
+    try {
+      const meta = await this._getFileMeta(cfg, 'backups/users_accounts.json');
+      if (!meta || !meta.content) return null;
+      const rawBuf = Buffer.from(meta.content.replace(/\n/g, ''), 'base64');
+      const plainBuf = this._decryptBuffer(rawBuf, cfg.encryptionKey);
+      const parsed = JSON.parse(plainBuf.toString('utf8'));
+      return parsed && Array.isArray(parsed.users) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async backupUsersToGitHub(localSnapshot) {
+    const cfg = this.loadConfig();
+    if (!cfg.owner || !cfg.repo || !cfg.token || !localSnapshot || !Array.isArray(localSnapshot.users)) {
+      return { synced: false, reason: 'Chưa cấu hình GitHub Sync' };
+    }
+    const mergedMap = new Map();
+    const remote = await this.restoreUsersFromGitHub().catch(() => null);
+    if (remote && Array.isArray(remote.users)) {
+      for (const u of remote.users) {
+        if (u && u.username) mergedMap.set(String(u.username).toLowerCase(), u);
+      }
+    }
+    for (const u of localSnapshot.users) {
+      if (u && u.username) mergedMap.set(String(u.username).toLowerCase(), u);
+    }
+
+    const finalPayload = {
+      version: 1,
+      updated_at: new Date().toISOString(),
+      machine: os.hostname(),
+      users: Array.from(mergedMap.values()),
+    };
+    const jsonBuf = Buffer.from(JSON.stringify(finalPayload, null, 2), 'utf8');
+    const outBuf = cfg.encryptionKey ? this._encryptBuffer(jsonBuf, cfg.encryptionKey) : jsonBuf;
+    await this._putFile(
+      cfg,
+      'backups/users_accounts.json',
+      outBuf,
+      `Auto backup employee accounts (${finalPayload.users.length} users) from ${os.hostname()}`
+    );
+    return { synced: true, count: finalPayload.users.length };
+  }
 }
 
 module.exports = GitHubSyncService;

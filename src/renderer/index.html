@@ -27,12 +27,13 @@
       <form id="loginForm" onsubmit="handleLogin(event)">
         <div class="form-group">
           <label>Tên đăng nhập</label>
-          <input id="loginUser" placeholder="Nhập tên đăng nhập..." required autocomplete="username" />
+          <input id="loginUser" placeholder="Nhập tên đăng nhập..." required autocomplete="username" oninput="clearAuthErrors()" />
         </div>
         <div class="form-group" style="margin-top:10px">
           <label>Mật khẩu</label>
-          <input id="loginPass" type="password" placeholder="Nhập mật khẩu..." required autocomplete="current-password" />
+          <input id="loginPass" type="password" placeholder="Nhập mật khẩu..." required autocomplete="current-password" oninput="clearAuthErrors()" />
         </div>
+        <div id="loginErrorBox" class="hidden" style="margin-top:10px;padding:9px 12px;border-radius:8px;background:#fef2f2;border:1px solid #fca5a5;color:#b91c1c;font-size:13px;font-weight:600;line-height:1.45"></div>
         <button type="submit" class="btn btn-primary" style="width:100%;margin-top:14px;padding:10px">Đăng nhập vào hệ thống</button>
         <div class="auth-hint">Phát triển bởi <b>Nguyễn Trọng Nghĩa</b> — Phát hành năm <b>2027</b></div>
       </form>

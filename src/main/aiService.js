@@ -1018,6 +1018,68 @@ class AiAssistantService {
       unmatched
     };
   }
+
+  async analyzeExcelColumns({ sheetName = 'Sheet1', columns = [] } = {}) {
+    const cfg = this.loadConfig();
+    if (!cfg || !cfg.apiKey) {
+      return { used: false, reason: 'Chưa cấu hình Gemini API Key' };
+    }
+    if (!Array.isArray(columns) || columns.length === 0) {
+      return { used: false, reason: 'Không có cột dữ liệu để phân tích' };
+    }
+
+    const systemInstruction = `Bạn là chuyên gia phân tích file Excel kho vật tư ngành cấp nước (Việt Nam).
+Nhiệm vụ: Ánh xạ từng cột Excel sang đúng mã trường của phần mềm kho NGHIA KWA dựa trên tên tiêu đề và 3 giá trị mẫu.
+Các mã trường hợp lệ duy nhất:
+- "stt": Số thứ tự dòng
+- "code": Mã hàng / Mã vật tư / Mã SKU
+- "name": Tên hàng hóa / Tên vật tư / Mô tả sản phẩm
+- "unit": Đơn vị tính (Cái, Bộ, Cuộn, Cây, Mét, Kg...)
+- "group": Nhóm hàng hóa / Loại vật tư
+- "min": Tồn kho tối thiểu (Min)
+- "max": Tồn kho tối đa (Max)
+- "importPrice": Đơn giá nhập / Đơn giá vốn của 1 đơn vị
+- "newImportPrice": Đơn giá mới nhập
+- "exportPrice": Đơn giá bán (chưa thuế)
+- "exportPriceVat": Đơn giá bán (đã có thuế GTGT/VAT)
+- "openQty": Số lượng tồn đầu kỳ
+- "openAmt": Giá trị (thành tiền) tồn đầu kỳ
+- "inQty": Số lượng nhập trong kỳ
+- "inAmt": Giá trị (thành tiền) nhập trong kỳ
+- "outQty": Số lượng xuất trong kỳ
+- "outAmt": Giá trị (thành tiền) xuất trong kỳ
+- "closeQty": Số lượng tồn cuối kỳ / Tồn kho sổ sách
+- "closeAmt": Giá trị (thành tiền) tồn cuối kỳ
+- "actualQty": Số lượng thực tế còn lại / Kiểm kê thực tế
+- "actualAmt": Giá trị vật tư thực tế còn lại trong kho
+- "note": Ghi chú / Quy cách / Xuất xứ / Hãng SX / Thông tin phụ khác muốn lưu kèm vật tư
+- "ignore": Cột không liên quan hoặc trống
+
+QUAN TRỌNG:
+- Phân biệt rõ "Giá trị nhập/xuất/cuối/thực tế" (tổng tiền -> inAmt/outAmt/closeAmt/actualAmt) với "Đơn giá" (giá 1 đơn vị -> importPrice/exportPrice).
+- Mỗi mã trường chính (trừ "note" và "ignore") chỉ nên gán cho tối đa 1 cột phù hợp nhất.
+- Trả về DUY NHẤT JSON chuẩn:
+{"fileType": "Mô tả ngắn loại file bằng tiếng Việt (VD: Báo cáo Nhập Xuất Tồn)", "mappings": {"0": "stt", "1": "code", ...}}`;
+
+    const payloadText = JSON.stringify({ sheetName, columns }, null, 0);
+    const { text, modelUsed } = await this._callGemini({
+      apiKey: cfg.apiKey,
+      model: cfg.model,
+      systemInstruction,
+      parts: [{ text: `Phân tích các cột Excel sau và trả về JSON ánh xạ:
+${payloadText}` }],
+      jsonMode: true,
+    });
+
+    const cleaned = String(text || '').replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+    const parsed = JSON.parse(cleaned);
+    return {
+      used: true,
+      modelUsed,
+      fileType: String(parsed.fileType || '').trim(),
+      mappings: parsed.mappings && typeof parsed.mappings === 'object' ? parsed.mappings : {},
+    };
+  }
 }
 
 module.exports = AiAssistantService;
