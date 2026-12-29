@@ -39,6 +39,8 @@ contextBridge.exposeInMainWorld('api', {
   ghListSnapshots: () => ipcRenderer.invoke('gh:listSnapshots'),
   ghRestore: (repoFilePath) => ipcRenderer.invoke('gh:restore', repoFilePath),
   ghPullLatest: () => ipcRenderer.invoke('gh:pullLatest'),
+  ghCheckAppLock: () => ipcRenderer.invoke('gh:checkAppLock'),
+  ghSetAppLock: (payload) => ipcRenderer.invoke('gh:setAppLock', payload),
   vaultCreate: (opts) => ipcRenderer.invoke('vault:create', opts),
   vaultList: () => ipcRenderer.invoke('vault:list'),
   vaultRestoreLocal: (fileName) => ipcRenderer.invoke('vault:restoreLocal', fileName),

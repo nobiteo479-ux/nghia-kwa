@@ -178,6 +178,7 @@ async function enterApp(user) {
   const ghCfg = await applyViewerSyncHeaderUI();
   await switchModule('home');
   initMimiPet();
+  checkRemoteAppLock(false);
   if (ghCfg?.viewerOnly && ghCfg.owner && ghCfg.repo && ghCfg.token) {
     try {
       showToast('👁️ Chế độ Máy Quản lý: đang tải dữ liệu mới nhất từ GitHub...');
@@ -304,6 +305,7 @@ function renderSystem(ws) {
             <button class="tile tile-green" onclick="openCompanyModal()">Khóa sổ Chứng từ</button>
             <button class="tile tile-teal" onclick="openGitHubModal()">⚙️ Cấu hình Đồng bộ đám mây</button>
             <button class="tile tile-blue" style="background:#7c3aed" onclick="openAiAssistantModal()">🐱 Quản gia Mimi (Trợ lý AI)</button>
+            ${String(state.user?.username || '').toLowerCase() === 'admin' ? '<button class="tile tile-blue" style="background:#dc2626" onclick="openAppLockModal()">🔒 Khóa / Mở khóa ứng dụng (GitHub)</button>' : ''}
           </div>
         </div>
       </div>
@@ -3173,4 +3175,114 @@ function hideMimiPet() {
   if (widget) widget.classList.add('hidden');
   if (mimiIdleTimer) { clearTimeout(mimiIdleTimer); mimiIdleTimer = null; }
   if (mimiBubbleTimer) { clearTimeout(mimiBubbleTimer); mimiBubbleTimer = null; }
+}
+
+// ==================== KHÓA TẠM THỜI ỨNG DỤNG QUA GITHUB (ADMIN GỐC) ====================
+let appLockState = { locked: false, message: '', updated_at: '' };
+let appLockPollTimer = null;
+
+function isRootAdminUser() {
+  return String(state.user?.username || '').toLowerCase() === 'admin';
+}
+
+function applyAppLockOverlay() {
+  const ov = document.getElementById('appLockOverlay');
+  if (!ov) return;
+  // Khóa TOÀN BỘ ứng dụng (kể cả màn hình đăng nhập và tài khoản admin) khi cờ locked=true trên GitHub
+  if (appLockState.locked) {
+    const msgEl = document.getElementById('appLockMsg');
+    const metaEl = document.getElementById('appLockMeta');
+    if (msgEl) msgEl.textContent = appLockState.message || 'Phần mềm tạm khóa. Liên hệ chủ sở hữu để mở khóa.';
+    if (metaEl) metaEl.textContent = appLockState.updated_at ? `Cập nhật lúc: ${new Date(appLockState.updated_at).toLocaleString('vi-VN')}` : '';
+    ov.classList.remove('hidden');
+  } else {
+    ov.classList.add('hidden');
+  }
+}
+
+async function checkRemoteAppLock(showFeedback = false) {
+  try {
+    const res = await window.api.ghCheckAppLock();
+    if (res && res.ok && res.data) {
+      appLockState = res.data;
+      applyAppLockOverlay();
+      if (showFeedback) {
+        if (appLockState.locked) {
+          showToast('🔒 Ứng dụng vẫn đang bị tạm khóa bởi Admin gốc.');
+        } else {
+          showToast('🔓 Ứng dụng đã được mở khóa! Bạn có thể tiếp tục làm việc.');
+        }
+      }
+      if (appLockState.locked && isRootAdminUser() && !showFeedback) {
+        showToast('⚠️ Lưu ý Admin: Ứng dụng đang ở trạng thái TẠM KHÓA với nhân viên!');
+      }
+    }
+  } catch {}
+}
+
+async function switchToAdminUnlock() {
+  const ov = document.getElementById('appLockOverlay');
+  if (ov) ov.classList.add('hidden');
+  if (state.user) {
+    await handleLogout();
+  }
+  const u = document.getElementById('loginUser');
+  if (u) { u.value = 'admin'; u.focus(); }
+  showToast('🔑 Hãy nhập mật khẩu tài khoản admin gốc để vào mở khóa ứng dụng.');
+}
+
+async function openAppLockModal() {
+  if (!isRootAdminUser()) {
+    return appAlert('Chỉ tài khoản admin gốc mới được sử dụng chức năng này!');
+  }
+  const res = await callApi(window.api.ghCheckAppLock());
+  appLockState = res || { locked: false, message: '' };
+  const isLocked = !!appLockState.locked;
+  openModal('🔒 Khóa / Mở khóa ứng dụng từ xa (GitHub)', `
+    <div style="padding:10px 12px;border-radius:8px;margin-bottom:12px;border:1.5px solid ${isLocked ? '#fca5a5' : '#86efac'};background:${isLocked ? '#fef2f2' : '#f0fdf4'};color:${isLocked ? '#991b1b' : '#166534'};font-size:13.5px">
+      <b>Trạng thái hiện tại trên GitHub:</b> ${isLocked ? '🔒 ĐANG TẠM KHÓA NHÂN VIÊN' : '🔓 ĐANG MỞ BÌNH THƯỜNG'}
+      ${appLockState.updated_at ? `<div style="font-size:12px;margin-top:4px;opacity:0.85">Cập nhật lúc: ${escHtml(new Date(appLockState.updated_at).toLocaleString('vi-VN'))}</div>` : ''}
+    </div>
+    <div style="font-size:12.5px;color:#475569;margin-bottom:10px;line-height:1.5">
+      Khi bạn bấm <b>Gửi cờ KHÓA lên GitHub</b>, app sẽ ghi tệp <code>app_lock.json</code> lên repo đồng bộ. Toàn bộ mọi máy (kể cả tài khoản <b>admin</b> và màn hình đăng nhập) sẽ tự động bị khóa toàn diện sau tối đa 60 giây. Để mở khóa lại, chủ ứng dụng chỉ cần sửa <code>"locked": false</code> hoặc xóa tệp <code>app_lock.json</code> trên GitHub.
+    </div>
+    <div class="form-group" style="margin-bottom:12px">
+      <label>Thông báo hiển thị trên màn hình nhân viên khi khóa</label>
+      <textarea id="appLockReasonInput" rows="3" style="width:100%;padding:8px;border:1px solid #cbd5e1;border-radius:5px;font-family:inherit">${escHtml(appLockState.message || 'Phần mềm tạm khóa. Liên hệ chủ sở hữu để mở khóa.')}</textarea>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" id="btnSendLockFlag" class="btn btn-danger" onclick="submitAppLockFlag(true)">🔒 Gửi cờ KHÓA tạm thời lên GitHub</button>
+      <button type="button" id="btnSendUnlockFlag" class="btn btn-success" onclick="submitAppLockFlag(false)">🔓 Gửi cờ MỞ KHÓA lên GitHub</button>
+    </div>
+  `, `<button class="btn btn-secondary" onclick="closeModal()">Đóng</button>`);
+}
+
+async function submitAppLockFlag(lockNow) {
+  const msg = document.getElementById('appLockReasonInput')?.value?.trim() || '';
+  const ok = await appConfirm(
+    lockNow
+      ? 'Bạn chắc chắn muốn gửi cờ KHÓA tạm thời toàn bộ máy nhân viên lên GitHub ngay bây giờ?'
+      : 'Bạn chắc chắn muốn gửi cờ MỞ KHÓA để nhân viên sử dụng lại ứng dụng bình thường?',
+    lockNow ? '🔒 Xác nhận khóa ứng dụng' : '🔓 Xác nhận mở khóa'
+  );
+  if (!ok) return;
+  const btn = document.getElementById(lockNow ? 'btnSendLockFlag' : 'btnSendUnlockFlag');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang đẩy cờ lên GitHub...'; }
+  try {
+    const res = await callApi(window.api.ghSetAppLock({ locked: lockNow, message: msg }));
+    appLockState = res;
+    applyAppLockOverlay();
+    showToast(lockNow ? '🔒 Đã đẩy cờ KHÓA tạm thời lên GitHub thành công!' : '🔓 Đã đẩy cờ MỞ KHÓA lên GitHub thành công!');
+    openAppLockModal();
+  } finally {
+    if (btn) { btn.disabled = false; }
+  }
+}
+
+// Tự kiểm tra cờ khóa GitHub mỗi 60 giây khi app đang chạy
+if (!appLockPollTimer) {
+  checkRemoteAppLock(false);
+  appLockPollTimer = setInterval(() => {
+    checkRemoteAppLock(false);
+  }, 60000);
 }

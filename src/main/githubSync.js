@@ -354,6 +354,143 @@ class GitHubSyncService {
     await this.restoreFromGitHub(latest.path, dbPath, localBackupDir);
     return { pulled: true, label: latest.label, path: latest.path };
   }
+
+  _lockCachePath() {
+    return path.join(path.dirname(this.configPath), 'app_lock_cache.json');
+  }
+
+  _readLockCache() {
+    try {
+      const p = this._lockCachePath();
+      if (!fs.existsSync(p)) return { locked: false, message: '', updated_at: '' };
+      return JSON.parse(fs.readFileSync(p, 'utf8'));
+    } catch {
+      return { locked: false, message: '', updated_at: '' };
+    }
+  }
+
+  _writeLockCache(obj) {
+    try {
+      const p = this._lockCachePath();
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, JSON.stringify(obj, null, 2), 'utf8');
+    } catch {}
+  }
+
+  async _fetchJsonWithTimeout(url, headers = {}, timeoutMs = 5000) {
+    const ac = new AbortController();
+    const t = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { headers, signal: ac.signal });
+      return res;
+    } finally {
+      clearTimeout(t);
+    }
+  }
+
+  async checkAppLock(publicAppRepo = 'nobiteo479-ux/nghia-kwa') {
+    const cfg = this.loadConfig();
+    let fetched = null;
+
+    // 1. Ưu tiên kiểm tra cờ app_lock.json trên repo đồng bộ GitHub (Private/Public)
+    if (cfg.owner && cfg.repo && cfg.token) {
+      try {
+        const url = `${GITHUB_API}/repos/${cfg.owner}/${cfg.repo}/contents/app_lock.json?ref=${encodeURIComponent(cfg.branch || 'main')}`;
+        const res = await this._fetchJsonWithTimeout(url, this._headers(cfg.token), 5000);
+        if (res.ok) {
+          const json = await res.json();
+          const decoded = Buffer.from(json.content || '', 'base64').toString('utf8');
+          const parsed = JSON.parse(decoded);
+          fetched = {
+            locked: !!parsed.locked,
+            message: String(parsed.message || 'Phần mềm tạm khóa. Liên hệ chủ sở hữu để mở khóa.'),
+            locked_by: String(parsed.locked_by || 'admin'),
+            updated_at: String(parsed.updated_at || ''),
+            source: 'sync_repo'
+          };
+        } else if (res.status === 404) {
+          fetched = { locked: false, message: '', locked_by: '', updated_at: '', source: 'sync_repo' };
+        }
+      } catch {}
+    }
+
+    // 2. Nếu chưa bị khóa từ repo đồng bộ, kiểm tra thêm app_lock.json trên repo public chính của ứng dụng
+    if ((!fetched || !fetched.locked) && publicAppRepo) {
+      try {
+        const rawUrl = `https://raw.githubusercontent.com/${publicAppRepo}/main/app_lock.json?t=${Date.now()}`;
+        const res = await this._fetchJsonWithTimeout(rawUrl, { 'Cache-Control': 'no-cache' }, 4500);
+        if (res.ok) {
+          const parsed = await res.json();
+          if (parsed && typeof parsed.locked === 'boolean') {
+            fetched = {
+              locked: !!parsed.locked,
+              message: String(parsed.message || 'Phần mềm tạm khóa. Liên hệ chủ sở hữu để mở khóa.'),
+              locked_by: String(parsed.locked_by || 'admin'),
+              updated_at: String(parsed.updated_at || ''),
+              source: 'public_repo'
+            };
+          }
+        } else if (res.status === 404 && !fetched) {
+          fetched = { locked: false, message: '', locked_by: '', updated_at: '', source: 'public_repo' };
+        }
+      } catch {}
+    }
+
+    if (fetched) {
+      this._writeLockCache(fetched);
+      return fetched;
+    }
+    // Khi mất mạng: dùng trạng thái cache gần nhất (tránh rút mạng để né khóa)
+    return { ...this._readLockCache(), offline: true };
+  }
+
+  async setAppLock({ locked, message = '', lockedBy = 'admin' }) {
+    const cfg = this.loadConfig();
+    if (!cfg.owner || !cfg.repo || !cfg.token) {
+      throw new Error('Chưa cấu hình GitHub Sync! Hãy vào Đồng bộ đám mây để nhập Repo & Token có quyền ghi trước khi gửi cờ khóa lên GitHub.');
+    }
+    if (cfg.viewerOnly) {
+      throw new Error('Máy này đang ở chế độ Chỉ xem (Viewer), không thể gửi cờ khóa lên GitHub.');
+    }
+
+    const payload = {
+      locked: !!locked,
+      message: String(message || (locked ? 'Phần mềm tạm khóa. Liên hệ chủ sở hữu để mở khóa. Vui lòng liên hệ chủ ứng dụng.' : '')).trim(),
+      locked_by: String(lockedBy || 'admin'),
+      updated_at: new Date().toISOString()
+    };
+
+    const url = `${GITHUB_API}/repos/${cfg.owner}/${cfg.repo}/contents/app_lock.json`;
+    let existingSha = undefined;
+    try {
+      const checkRes = await this._fetchJsonWithTimeout(`${url}?ref=${encodeURIComponent(cfg.branch || 'main')}`, this._headers(cfg.token), 6000);
+      if (checkRes.ok) {
+        const existing = await checkRes.json();
+        existingSha = existing.sha;
+      }
+    } catch {}
+
+    const body = {
+      message: payload.locked ? '🔒 Khóa tạm thời ứng dụng NGHIA KWA (Admin)' : '🔓 Mở khóa ứng dụng NGHIA KWA (Admin)',
+      content: Buffer.from(JSON.stringify(payload, null, 2), 'utf8').toString('base64'),
+      branch: cfg.branch || 'main',
+      ...(existingSha ? { sha: existingSha } : {})
+    };
+
+    const putRes = await fetch(url, {
+      method: 'PUT',
+      headers: { ...this._headers(cfg.token), 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+
+    if (!putRes.ok) {
+      const errTxt = await putRes.text();
+      throw new Error(`Không thể đẩy cờ khóa lên GitHub (${putRes.status}): ${errTxt.slice(0, 200)}`);
+    }
+
+    this._writeLockCache({ ...payload, source: 'sync_repo' });
+    return payload;
+  }
 }
 
 module.exports = GitHubSyncService;

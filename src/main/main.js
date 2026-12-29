@@ -59,17 +59,15 @@ function setupAutoUpdater() {
     });
   });
 
-  autoUpdater.on('update-downloaded', async (info) => {
-    sendUpdateStatus({ state: 'downloaded', version: info.version, message: `Đã tải xong v${info.version}. Sẵn sàng khởi động lại để cài đặt.` });
-    const res = await dialog.showMessageBox(mainWindow, {
-      type: 'info',
-      title: 'Sẵn sàng cập nhật phần mềm',
-      message: `Đã tải xong phiên bản v${info.version}. Dữ liệu kho của bạn được giữ nguyên 100%. Khởi động lại ngay để cập nhật?`,
-      buttons: ['Cập nhật ngay', 'Để sau']
-    });
-    if (res.response === 0) {
+  autoUpdater.on('update-downloaded', (info) => {
+    sendUpdateStatus({ state: 'downloaded', version: info.version, message: `Đang tự động cập nhật lên v${info.version}...` });
+    // Tự động cài đặt im lặng và mở lại app ngay, không cần bấm xác nhận
+    setTimeout(() => {
+      try {
+        if (db && db.db) db.db.pragma('wal_checkpoint(TRUNCATE)');
+      } catch {}
       autoUpdater.quitAndInstall(true, true);
-    }
+    }, 2500);
   });
 
   autoUpdater.on('error', (err) => {
@@ -79,6 +77,7 @@ function setupAutoUpdater() {
   if (app.isPackaged) {
     setTimeout(() => {
       autoUpdater.checkForUpdates().catch(() => {});
+      setInterval(() => { autoUpdater.checkForUpdates().catch(() => {}); }, 15 * 60 * 1000);
     }, 4000);
   }
 }
@@ -281,6 +280,18 @@ function registerIpcHandlers() {
       db = new WarehouseDB(dbPath);
     }
     return true;
+  });
+
+  safeHandle('gh:checkAppLock', async () => githubSync.checkAppLock());
+  safeHandle('gh:setAppLock', async (payload) => {
+    if (!activeSessionUser || String(activeSessionUser.username || '').toLowerCase() !== 'admin') {
+      throw new Error('Chỉ tài khoản admin gốc mới có quyền gửi cờ khóa / mở khóa ứng dụng!');
+    }
+    return githubSync.setAppLock({
+      locked: !!payload?.locked,
+      message: payload?.message || '',
+      lockedBy: activeSessionUser.username
+    });
   });
 
   safeHandle('gh:pullLatest', async () => {

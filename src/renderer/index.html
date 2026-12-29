@@ -204,6 +204,25 @@
     </div>
   </div>
 
+  <!-- Màn hình Khóa tạm thời từ xa bởi Admin gốc (GitHub Lock Flag) -->
+  <div id="appLockOverlay" class="modal-overlay hidden" style="z-index:3000;background:rgba(15,23,42,0.92)">
+    <div class="modal-box" style="width:min(480px, 92vw);text-align:center;border:2px solid #ef4444">
+      <div class="modal-header" style="background:#dc2626;justify-content:center">
+        <h2 style="color:#fff">🔒 ỨNG DỤNG ĐANG TẠM KHÓA</h2>
+      </div>
+      <div class="modal-body" style="padding:20px 18px">
+        <div style="font-size:44px;margin-bottom:8px">🔐</div>
+        <div id="appLockMsg" style="font-size:14.5px;line-height:1.6;color:#1e293b;font-weight:600;margin-bottom:14px">
+          Phần mềm tạm khóa. Liên hệ chủ sở hữu để mở khóa.
+        </div>
+        <div id="appLockMeta" style="font-size:12px;color:#64748b;margin-bottom:16px"></div>
+        <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+          <button type="button" class="btn btn-primary" onclick="checkRemoteAppLock(true)">🔄 Kiểm tra mở khóa</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast thông báo -->
   <div id="toast" class="toast hidden"></div>
 
