@@ -112,7 +112,7 @@
             <div class="wh-switcher">
               <span>Kho đang làm việc:</span>
               <select id="activeWhSelect" onchange="handleSwitchActiveWarehouse(this.value)"></select>
-              <button class="btn-mini" onclick="openWarehouseModal()" title="Tạo kho mới">+ Kho</button>
+              <button id="btnAddWarehouseMini" class="btn-mini" onclick="openWarehouseModal()" title="Tạo kho mới">+ Kho</button>
             </div>
             <button class="btn-sync-quick" onclick="openCloudSyncHub()" title="Mở bảng Đồng bộ đám mây (⬆️ Sao lưu lên / ⬇️ Tải về)">☁️⬆️⬇️ Đồng bộ đám mây</button>
             <span class="badge-user" id="hdrUserBadge">👤 admin</span>
@@ -120,10 +120,10 @@
           </div>
         </div>
         <div class="quick-toolbar">
-          <button onclick="openVoucherModal('PN')">📥 Nhập kho (F2)</button>
-          <button onclick="openVoucherModal('PX')">📤 Xuất kho (F3)</button>
-          <button onclick="openVoucherModal('CK')">🔄 Chuyển kho (F4)</button>
-          <button onclick="openVoucherModal('CM')">🔀 Chuyển mã</button>
+          <button id="btnQuickPN" onclick="openVoucherModal('PN')">📥 Nhập kho (F2)</button>
+          <button id="btnQuickPX" onclick="openVoucherModal('PX')">📤 Xuất kho (F3)</button>
+          <button id="btnQuickCK" onclick="openVoucherModal('CK')">🔄 Chuyển kho (F4)</button>
+          <button id="btnQuickCM" onclick="openVoucherModal('CM')">🔀 Chuyển mã</button>
           <button onclick="openNXTReport()">📊 Tổng hợp NXT (F5)</button>
           <button onclick="openQuickSearch()">🔍 Tìm nhanh vật tư (Ctrl+K)</button>
           <button style="background:#ede9fe;border-color:#8b5cf6;color:#5b21b6;font-weight:700;display:inline-flex;align-items:center;gap:5px" onclick="openAiAssistantModal()"><img src="assets/mimi/mimi_idle.png" alt="Mimi" style="width:18px;height:18px;object-fit:contain;border-radius:50%"/> Quản gia Mimi (AI)</button>

@@ -42,6 +42,22 @@ let state = {
   masterDirty: true
 };
 
+function isAdminReadOnly() {
+  return Boolean(state.user && state.user.role === 'ADMIN');
+}
+
+function guardAdminReadOnly() {
+  if (!isAdminReadOnly()) return false;
+  showToast('🔒 Tài khoản Quản trị viên (ADMIN) đang ở chế độ CHỈ XEM — đã khóa toàn bộ quyền Nhập/Xuất & Chỉnh sửa!');
+  return true;
+}
+
+function adminReadOnlyBannerHtml() {
+  return `<div style="margin-bottom:10px;padding:10px 12px;background:#eff6ff;border:1px solid #93c5fd;border-radius:6px;color:#1e3a8a;font-size:13px">
+    👁️ <b>Chế độ Quản trị viên (Chỉ xem):</b> Đã khóa toàn bộ chức năng Nhập kho, Xuất kho và Chỉnh sửa dữ liệu. Bạn chỉ có quyền xem báo cáo, tồn kho, in phiếu, xuất Excel và quản lý tài khoản / hệ thống.
+  </div>`;
+}
+
 const fmtNum = (n) => Number(n || 0).toLocaleString('vi-VN', { maximumFractionDigits: 3 });
 const fmtMoney = (n) => Math.round(Number(n || 0)).toLocaleString('vi-VN');
 const todayISO = () => new Date().toISOString().slice(0, 10);
@@ -235,7 +251,14 @@ async function handleLogout() {
 
 function renderHeaderUserAndWarehouses() {
   const u = state.user;
-  document.getElementById('hdrUserBadge').textContent = `👤 ${u.full_name} (${u.role})`;
+  const ro = isAdminReadOnly();
+  document.getElementById('hdrUserBadge').textContent = ro
+    ? `👁️ ${u.full_name} (ADMIN - Chỉ xem)`
+    : `👤 ${u.full_name} (${u.role})`;
+  ['btnAddWarehouseMini', 'btnQuickPN', 'btnQuickPX', 'btnQuickCK', 'btnQuickCM'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle('hidden', ro);
+  });
   const sel = document.getElementById('activeWhSelect');
   const allOpt = u.role === 'ADMIN' ? '<option value="">-- Tất cả các kho --</option>' : '';
   sel.innerHTML = allOpt + u.warehouses.map((w) => `<option value="${w.id}" ${w.id == state.activeWarehouseId ? 'selected' : ''}>${w.code} - ${w.name}</option>`).join('');
@@ -320,12 +343,13 @@ function renderSystem(ws) {
     ${renderModuleGuide('system')}
     <div class="adaline-grid">
       <div class="left-zones">
+        ${isAdmin ? adminReadOnlyBannerHtml() : ''}
         <div class="zone-box">
           <div class="zone-title">Tiện ích & Phân quyền</div>
           <div class="tile-grid">
-            <button class="tile tile-blue" onclick="importProductsExcel()">Nhập dữ liệu Hàng hóa (Excel)</button>
+            ${!isAdmin ? '<button class="tile tile-blue" onclick="importProductsExcel()">Nhập dữ liệu Hàng hóa (Excel)</button>' : ''}
             <button class="tile tile-blue" onclick="openAuditLogs()">Nhật ký hệ thống</button>
-            <button class="tile tile-blue" onclick="openVoucherModal('DK')">Nhập Tồn kho đầu kỳ</button>
+            ${!isAdmin ? `<button class="tile tile-blue" onclick="openVoucherModal('DK')">Nhập Tồn kho đầu kỳ</button>` : ''}
             ${isAdmin ? '<button class="tile tile-teal" onclick="openUsersManagerModal()">Quản lý Tài khoản & Phân quyền</button>' : ''}
           </div>
         </div>
@@ -345,7 +369,7 @@ function renderSystem(ws) {
         <button class="report-link" style="background:#fef3c7;border-color:#f59e0b;color:#92400e;font-weight:700" onclick="openSafeVaultModal()">🛡️ Kho Sao lưu An toàn (Chống xóa / Chống ghi đè)</button>
         <button class="report-link" onclick="backupLocalNow()">💾 Sao lưu dữ liệu ra file cục bộ (.db)</button>
         <button class="report-link" onclick="restoreLocalNow()">📂 Phục hồi dữ liệu từ file cục bộ</button>
-        <button class="report-link" onclick="quickGitHubBackup()">☁️⬆️ Sao lưu dữ liệu lên đám mây ngay</button>
+        ${!isAdmin ? '<button class="report-link" onclick="quickGitHubBackup()">☁️⬆️ Sao lưu dữ liệu lên đám mây ngay</button>' : ''}
         <button class="report-link" onclick="openGitHubRestoreModal()">☁️⬇️ Tải / Khôi phục dữ liệu từ đám mây</button>
         <button class="report-link" onclick="checkAppUpdateNow()">⬆️ Kiểm tra cập nhật phần mềm (GitHub Releases)</button>
         <button class="report-link" onclick="openAboutModal()">ℹ️ Thông tin phần mềm & Người phát triển</button>
@@ -356,11 +380,13 @@ function renderSystem(ws) {
 
 // ===== 3. DANH MỤC =====
 function renderCatalog(ws) {
+  const ro = isAdminReadOnly();
   ws.innerHTML = `
     ${renderModuleGuide('catalog')}
+    ${ro ? adminReadOnlyBannerHtml() : ''}
     <div class="adaline-grid">
       <div class="left-zones">
-        <div class="zone-box">
+        ${!ro ? `<div class="zone-box">
           <div class="zone-title">Nhập liệu</div>
           <div class="tile-grid">
             <button class="tile tile-blue" onclick="openProductModal()">Thêm Hàng hóa / Vật tư</button>
@@ -370,14 +396,14 @@ function renderCatalog(ws) {
             <button class="tile tile-blue" onclick="openLocationModal()">Thêm Vị trí / Kệ kho</button>
             <button class="tile tile-blue" onclick="openUnitOrGroupModal('unit')">Thêm Đơn vị tính</button>
           </div>
-        </div>
+        </div>` : ''}
         <div class="zone-box">
           <div class="zone-title">Bảng kê Danh mục</div>
           <div class="tile-grid">
             <button class="tile tile-green" onclick="openProductsList()">Danh sách Hàng hóa (${state.master.products.length})</button>
             <button class="tile tile-green" onclick="openPartnersList('NCC')">Bảng kê Nhà cung cấp</button>
             <button class="tile tile-green" onclick="openPartnersList('BO_PHAN')">Bảng kê Bộ phận / Đội</button>
-            <button class="tile tile-green" onclick="openUnitOrGroupModal('group')">Phân nhóm Hàng hóa</button>
+            ${!ro ? `<button class="tile tile-green" onclick="openUnitOrGroupModal('group')">Phân nhóm Hàng hóa</button>` : ''}
           </div>
         </div>
       </div>
@@ -385,9 +411,9 @@ function renderCatalog(ws) {
         <div class="zone-title">Danh mục khác & Mã vạch</div>
         <button class="report-link" onclick="openUnitsList()">Danh mục Đơn vị tính</button>
         <button class="report-link" onclick="openLocationsList()">Danh mục Vị trí kho</button>
-        <button class="report-link" onclick="openRenameCodeModal()">Đổi mã Hàng hóa</button>
+        ${!ro ? '<button class="report-link" onclick="openRenameCodeModal()">Đổi mã Hàng hóa</button>' : ''}
         <button class="report-link" onclick="openBarcodePrintModal()">🏷️ In tem nhãn Barcode vật tư</button>
-        <button class="report-link" onclick="importProductsExcel()">Import Hàng hóa từ Excel</button>
+        ${!ro ? '<button class="report-link" onclick="importProductsExcel()">Import Hàng hóa từ Excel</button>' : ''}
       </div>
     </div>
   `;
@@ -395,17 +421,19 @@ function renderCatalog(ws) {
 
 // ===== 4. MUA HÀNG =====
 function renderPurchase(ws) {
+  const ro = isAdminReadOnly();
   ws.innerHTML = `
     ${renderModuleGuide('purchase')}
+    ${ro ? adminReadOnlyBannerHtml() : ''}
     <div class="adaline-grid">
       <div class="left-zones">
-        <div class="zone-box">
+        ${!ro ? `<div class="zone-box">
           <div class="zone-title">Nhập liệu Mua hàng</div>
           <div class="tile-grid">
             <button class="tile tile-blue" onclick="openVoucherModal('MH')">Hóa đơn mua hàng (Nhập NCC)</button>
             <button class="tile tile-blue" onclick="openPartnerModal('NCC')">Thêm Nhà cung cấp mới</button>
           </div>
-        </div>
+        </div>` : ''}
         <div class="zone-box">
           <div class="zone-title">Bảng kê Mua hàng</div>
           <div class="tile-grid">
@@ -423,11 +451,13 @@ function renderPurchase(ws) {
 
 // ===== 5. TỒN KHO =====
 function renderInventory(ws) {
+  const ro = isAdminReadOnly();
   ws.innerHTML = `
     ${renderModuleGuide('inventory')}
+    ${ro ? adminReadOnlyBannerHtml() : ''}
     <div class="adaline-grid">
       <div class="left-zones">
-        <div class="zone-box">
+        ${!ro ? `<div class="zone-box">
           <div class="zone-title">Nhập liệu Tồn kho</div>
           <div class="tile-grid">
             <button class="tile tile-blue" onclick="openVoucherModal('PN')">Phiếu nhập kho (F2)</button>
@@ -438,7 +468,7 @@ function renderInventory(ws) {
             <button class="tile tile-teal" onclick="openVoucherModal('KK')">Kiểm kê kho (Điều chỉnh)</button>
             <button class="tile tile-blue" style="background:#7c3aed" onclick="openVoucherTemplatesBox()">📦 Hộp Mẫu Vật Tư (Combo lặp lại)</button>
           </div>
-        </div>
+        </div>` : ''}
         <div class="zone-box">
           <div class="zone-title">Bảng kê Chứng từ kho</div>
           <div class="tile-grid">
@@ -566,6 +596,7 @@ let draftItems = [];
 let editingVoucherId = null;
 
 function openVoucherModal(type, prefill = null) {
+  if (guardAdminReadOnly()) return;
   editingVoucherId = prefill?.editId || null;
   const titles = {
     DK: 'Nhập Tồn kho đầu kỳ', PN: 'Lập Phiếu nhập kho', PX: 'Lập Phiếu xuất kho',
@@ -630,18 +661,21 @@ function openVoucherModal(type, prefill = null) {
       <tbody id="vLinesBody"></tbody>
     </table>
     <div id="vSummaryBar" style="margin-top:8px;padding:8px 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px"></div>
+    <div style="margin-top:6px;font-size:12px;color:#0369a1;background:#f0f9ff;border:1px dashed #7dd3fc;border-radius:5px;padding:5px 10px">
+      ⌨️ <b>Mẹo nhập nhanh:</b> Bấm <b>Enter</b> ngay trên dòng vật tư để tự động thêm dòng mới — Bấm chuột vào nút <b>💾 Lưu chứng từ</b> khi đã nhập xong.
+    </div>
     ${['PX', 'PN', 'MH'].includes(type) ? `
     <div style="margin-top:8px;padding:8px 10px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px">
       <label style="display:flex;align-items:center;gap:6px;font-weight:600;color:#166534;cursor:pointer">
         <input type="checkbox" id="vAlsoSaveTplCb" onchange="document.getElementById('vAlsoSaveTplName').classList.toggle('hidden', !this.checked); if(this.checked) document.getElementById('vAlsoSaveTplName').focus();" style="width:15px;height:15px" />
         💾 Đồng thời lưu thành Mẫu mới vào Hộp Mẫu sau khi lưu phiếu
       </label>
-      <input id="vAlsoSaveTplName" class="hidden" style="flex:1;min-width:210px;padding:4px 8px;font-size:12.5px" placeholder="Đặt tên mẫu (VD: Bộ lắp đặt đồng hồ D27)..." />
+      <input id="vAlsoSaveTplName" class="hidden" style="flex:1;min-width:210px;padding:4px 8px;font-size:12.5px" placeholder="Đặt tên mẫu (VD: Bộ lắp đặt đồng hồ D27)..." onkeydown="if(event.key==='Enter'){event.preventDefault();}" />
     </div>` : ''}
   `, `
-    <button class="btn btn-secondary" onclick="closeModal()">Hủy (Esc)</button>
-    <button class="btn btn-primary" onclick="submitVoucher('${type}', true)">💾 Lưu & In ngay</button>
-    <button class="btn btn-success" onclick="submitVoucher('${type}', false)">💾 Lưu chứng từ</button>
+    <button type="button" class="btn btn-secondary" onclick="closeModal()">Hủy (Esc)</button>
+    <button type="button" class="btn btn-primary" onclick="submitVoucher('${type}', true)">💾 Lưu & In ngay</button>
+    <button type="button" class="btn btn-success" onclick="submitVoucher('${type}', false)">💾 Lưu chứng từ</button>
   `);
   if (draftItems.length === 0) addVoucherLine(type);
   else renderVoucherLines(type);
@@ -735,8 +769,12 @@ function handleQuickScanKey(e, type) {
   }
   if (e.key !== 'Enter') return;
   e.preventDefault();
+  e.stopPropagation();
   const raw = e.target.value.trim();
-  if (!raw) return;
+  if (!raw) {
+    addVoucherLine(type, true);
+    return;
+  }
   const low = raw.toLowerCase();
   // Ưu tiên khớp đúng mã/barcode trước, nếu không thì chọn gợi ý đầu tiên từ tìm kiếm thông minh
   const exact = state.master.products.find((p) => p.code.toLowerCase() === low || (p.barcode || '').toLowerCase() === low);
@@ -749,7 +787,14 @@ function handleQuickScanKey(e, type) {
   pickVoucherQuickProduct(prod.id, type);
 }
 
-function addVoucherLine(type) {
+function handleVoucherRowEnter(e, idx, type) {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  e.stopPropagation();
+  addVoucherLine(type, true);
+}
+
+function addVoucherLine(type, focusNewRow = false) {
   const prods = state.master.products;
   if (!prods.length) return appAlert('Chưa có Hàng hóa trong Danh mục! Hãy thêm Hàng hóa trước.');
   const p0 = prods[0];
@@ -761,6 +806,16 @@ function addVoucherLine(type) {
     to_qty_base: 1, unit_price: p0.default_import_price || 0, location_id: ''
   });
   renderVoucherLines(type);
+  if (focusNewRow) {
+    const newIdx = draftItems.length - 1;
+    setTimeout(() => {
+      const sel = document.getElementById(`vLineProd_${newIdx}`);
+      if (sel) {
+        sel.focus();
+        sel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    }, 20);
+  }
 }
 
 function updateVoucherSummary(type) {
@@ -813,27 +868,27 @@ function renderVoucherLines(type) {
 
     return `<tr>
       <td>
-        <select onchange="onLineProdChange(${idx}, this.value, '${type}')">${prodOpts(it.product_id)}</select>
+        <select id="vLineProd_${idx}" onchange="onLineProdChange(${idx}, this.value, '${type}')" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')">${prodOpts(it.product_id)}</select>
         ${showStockHint ? `<div style="font-size:11px;margin-top:2px;color:${Number(p.current_stock) <= 0 ? '#dc2626' : '#0f766e'}">Tồn hiện tại: <b>${fmtNum(p.current_stock)} ${escHtml(p.base_unit_name || '')}</b></div>` : ''}
       </td>
       ${type === 'CM' ? `
-        <td><select onchange="draftItems[${idx}].to_product_id=Number(this.value)">${prodOpts(it.to_product_id)}</select></td>
-        <td><input type="number" step="any" style="width:75px" value="${it.to_qty_base}" onchange="draftItems[${idx}].to_qty_base=Number(this.value)" /></td>
+        <td><select onchange="draftItems[${idx}].to_product_id=Number(this.value)" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')">${prodOpts(it.to_product_id)}</select></td>
+        <td><input type="number" step="any" style="width:75px" value="${it.to_qty_base}" onchange="draftItems[${idx}].to_qty_base=Number(this.value)" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" /></td>
       ` : ''}
-      <td><select onchange="onLineUnitChange(${idx}, this.value, '${type}')">${unitOpts}</select></td>
+      <td><select onchange="onLineUnitChange(${idx}, this.value, '${type}')" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')">${unitOpts}</select></td>
       ${type === 'KK' ? (() => {
         const bookStock = Number(p.current_stock || 0);
         const actualVal = it.actual_qty !== undefined ? it.actual_qty : (bookStock + Number(it.qty_input || 0));
         const diffVal = Number((actualVal - bookStock).toFixed(4));
         return `
           <td class="num" style="color:#475569">${fmtNum(bookStock)}</td>
-          <td><input type="number" step="any" style="width:82px" value="${actualVal}" onchange="onKKActualChange(${idx}, this.value, ${bookStock})" /></td>
+          <td><input type="number" step="any" style="width:82px" value="${actualVal}" onchange="onKKActualChange(${idx}, this.value, ${bookStock})" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" /></td>
           <td class="num"><b style="color:${diffVal < 0 ? '#dc2626' : (diffVal > 0 ? '#16a34a' : '#64748b')}">${diffVal > 0 ? '+' : ''}${fmtNum(diffVal)}</b></td>
         `;
-      })() : `<td><input type="number" step="any" style="width:75px" value="${it.qty_input}" oninput="onLineQtyInput(${idx}, this.value, '${type}')" /></td>`}
-      <td><input type="number" step="any" style="width:98px" value="${it.unit_price}" oninput="onLinePriceInput(${idx}, this.value, '${type}')" /></td>
+      })() : `<td><input type="number" step="any" style="width:75px" value="${it.qty_input}" oninput="onLineQtyInput(${idx}, this.value, '${type}')" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" /></td>`}
+      <td><input type="number" step="any" style="width:98px" value="${it.unit_price}" oninput="onLinePriceInput(${idx}, this.value, '${type}')" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')" /></td>
       <td class="num" id="vLineAmt_${idx}" style="font-weight:600;white-space:nowrap">${fmtMoney(lineAmt)}</td>
-      <td><select onchange="draftItems[${idx}].location_id=this.value?Number(this.value):null">${locOpts(it.location_id)}</select></td>
+      <td><select onchange="draftItems[${idx}].location_id=this.value?Number(this.value):null" onkeydown="handleVoucherRowEnter(event, ${idx}, '${type}')">${locOpts(it.location_id)}</select></td>
       <td><button type="button" class="btn btn-danger" style="padding:3px 7px" onclick="draftItems.splice(${idx},1);renderVoucherLines('${type}')">✕</button></td>
     </tr>`;
   }).join('');
@@ -1279,6 +1334,7 @@ function useTemplateToCreateVoucher(tplId, targetType) {
 }
 
 async function deleteVoucherTemplateUI(id, name) {
+  if (guardAdminReadOnly()) return;
   if (!(await appConfirm(`Xóa mẫu "${name}" khỏi Hộp Mẫu Vật Tư?`, 'Xác nhận xóa mẫu'))) return;
   await callApi(window.api.deleteVoucherTemplate(id));
   showToast(`Đã xóa mẫu "${name}"!`);
@@ -1347,9 +1403,11 @@ async function loadVoucherListData(type, title) {
           <td class="num">${canCost ? fmtMoney(v.total_amount) : '***'}</td>
           <td style="white-space:nowrap">
             <button class="btn btn-primary" style="padding:3px 7px" onclick="pushModalBack(() => openVoucherList('${type}', '${escHtml(title).replace(/'/g, "\\'")}'));openPrintPreviewModal(${v.id})" title="Chọn mẫu in & Xem trước">🖨️ In</button>
+            ${!isAdminReadOnly() ? `
             <button class="btn btn-success" style="padding:3px 7px" onclick="pushModalBack(() => openVoucherList('${type}', '${escHtml(title).replace(/'/g, "\\'")}'));editVoucherUI(${v.id})" title="Mở lại phiếu để sửa vật tư, số lượng, đơn giá">✏️ Sửa</button>
             <button class="btn btn-secondary" style="padding:3px 7px" onclick="pushModalBack(() => openVoucherList('${type}', '${escHtml(title).replace(/'/g, "\\'")}'));duplicateVoucher(${v.id})" title="Nhân bản phiếu này">📋 Copy</button>
             <button class="btn btn-danger" style="padding:3px 7px" onclick="deleteVoucherUI(${v.id}, '${type}', '${escHtml(title).replace(/'/g, "\\'")}')">Xóa</button>
+            ` : ''}
           </td>
         </tr>`).join('') || '<tr><td colspan="8" style="text-align:center">Không có chứng từ nào trong khoảng lọc này.</td></tr>'}
       </tbody>
@@ -1358,6 +1416,7 @@ async function loadVoucherListData(type, title) {
 }
 
 async function editVoucherUI(id) {
+  if (guardAdminReadOnly()) return;
   const { header, items } = await callApi(window.api.getVoucherDetail(id));
   openVoucherModal(header.voucher_type, {
     editId: header.id,
@@ -1376,6 +1435,7 @@ async function editVoucherUI(id) {
 }
 
 async function duplicateVoucher(id) {
+  if (guardAdminReadOnly()) return;
   const { header, items } = await callApi(window.api.getVoucherDetail(id));
   openVoucherModal(header.voucher_type, {
     warehouse_id: header.warehouse_id,
@@ -1390,6 +1450,7 @@ async function duplicateVoucher(id) {
 }
 
 async function deleteVoucherUI(id, type, title) {
+  if (guardAdminReadOnly()) return;
   if (!(await appConfirm('Xác nhận xóa chứng từ này? Sổ kho sẽ tự động hoàn tác.'))) return;
   await callApi(window.api.deleteVoucher(id));
   state.masterDirty = true;
@@ -1423,7 +1484,7 @@ async function openPrintPreviewModal(voucherId) {
     <div class="print-edit-hint">💡 <b>Mẹo:</b> Bấm chuột trực tiếp vào bất kỳ dòng chữ nào trên tờ phiếu bên dưới (Tên công ty, Địa chỉ, SĐT, Đối tượng, Tên hàng, Số lượng, Đơn giá, Ghi chú, Người ký...) để sửa nội dung trước khi bấm <b>In ngay</b>.</div>
     <div id="printPreviewBox" class="print-preview-frame editable-mode" contenteditable="true" spellcheck="false"></div>
   `, `
-    <button class="btn btn-primary" style="background:#d97706" onclick="editVoucherUI(${voucherId})">⬅️ Quay lại sửa phiếu (Vật tư / SL / Giá)</button>
+    ${!isAdminReadOnly() ? `<button class="btn btn-primary" style="background:#d97706" onclick="editVoucherUI(${voucherId})">⬅️ Quay lại sửa phiếu (Vật tư / SL / Giá)</button>` : ''}
     <button class="btn btn-secondary" onclick="closeModal()">Đóng</button>
   `);
   updatePrintPreview();
@@ -1544,15 +1605,15 @@ function renderNXTTable() {
   const sumAmt = rows.reduce((s, r) => s + Number(r.close_amt || 0), 0);
 
   lastReportExport = {
-    title: 'Bao_cao_Nhap_Xuat_Ton',
+    title: 'BÁO CÁO TỔNG HỢP NHẬP - XUẤT - TỒN',
     columns: [
-      { key: 'code', label: 'Mã hàng', width: 14 }, { key: 'name', label: 'Tên hàng hóa', width: 32 },
+      { key: 'code', label: 'Mã hàng', width: 15 }, { key: 'name', label: 'Tên hàng hóa / Vật tư', width: 36 },
       { key: 'unit_name', label: 'ĐVT', width: 10 },
-      { key: 'open_qty', label: 'Tồn đầu', width: 12, isNumber: true },
-      { key: 'in_qty', label: 'SL Nhập', width: 12, isNumber: true },
-      { key: 'out_qty', label: 'SL Xuất', width: 12, isNumber: true },
-      { key: 'close_qty', label: 'Tồn cuối', width: 12, isNumber: true },
-      ...(canCost ? [{ key: 'close_amt', label: 'Giá trị tồn cuối', width: 18, isNumber: true }] : [])
+      { key: 'open_qty', label: 'Tồn đầu', width: 13, isNumber: true },
+      { key: 'in_qty', label: 'SL Nhập', width: 13, isNumber: true },
+      { key: 'out_qty', label: 'SL Xuất', width: 13, isNumber: true },
+      { key: 'close_qty', label: 'Tồn cuối', width: 13, isNumber: true },
+      ...(canCost ? [{ key: 'close_amt', label: 'Giá trị tồn cuối', width: 22, isNumber: true, isCurrency: true }] : [])
     ],
     rows
   };
@@ -1724,6 +1785,7 @@ async function saveUserPerm(id) {
 
 // ===== DANH MỤC MODALS =====
 function openProductModal(editId = null) {
+  if (guardAdminReadOnly()) return;
   const existing = editId ? state.master.products.find((p) => p.id === editId) : null;
   const firstConv = existing?.conversions?.[0] || null;
   const customCols = state.master.customColumns || [];
@@ -1832,11 +1894,14 @@ function openProductsList() {
       <input id="plSearchInput" style="flex:1;min-width:220px" value="${escHtml(lastProdListQuery)}" placeholder="Nhập mã hoặc tên (VD: pvc90, pe 160, đồng hồ)..." oninput="filterProdListTable(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();runProdListSearchNow();}" />
       <select id="plGroupSelect" style="min-width:200px" onchange="selectProdListGroup(this.value)">${grpOpts}</select>
       <button type="button" class="btn btn-primary" onclick="runProdListSearchNow()">🔍 Tìm</button>
+      <button type="button" class="btn btn-success" style="background:#0f766e;border-color:#0f766e" onclick="exportProductsListExcel()">📥 Xuất Excel</button>
+      ${!isAdminReadOnly() ? `
       ${ungroupedCount > 0 ? `<button type="button" class="btn btn-secondary" title="Tự động xếp nhóm cho các vật tư chưa có nhóm" onclick="runAutoCategorizeProducts()">🪄 Tự phân nhóm (${ungroupedCount})</button>` : ''}
       <button type="button" class="btn btn-secondary" style="background:#0284c7;color:#fff;border:none" onclick="openCustomColumnsModal()">➕ Thêm / Quản lý cột</button>
       <button type="button" class="btn ${prodListInlineEdit ? 'btn-danger' : 'btn-primary'}" onclick="toggleProdInlineEdit()">${prodListInlineEdit ? '✖ Thoát sửa nhanh' : '✏️ Sửa nhanh trên bảng'}</button>
       ${prodListInlineEdit ? `<button type="button" class="btn btn-success" onclick="saveProdInlineEdits()">💾 Lưu tất cả thay đổi</button>` : ''}
       <button type="button" class="btn btn-success" onclick="pushModalBack(() => openProductsList());openProductModal()">+ Thêm mới</button>
+      ` : ''}
     </div>
     <div id="plGroupPills" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">${pillsHtml}</div>
     <div id="plSuggestBox" style="display:none;margin-bottom:8px;padding:8px 10px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px"></div>
@@ -1867,6 +1932,7 @@ function pickProdSuggestion(keyword) {
 }
 
 async function deleteProductUI(id, code, name) {
+  if (guardAdminReadOnly()) return;
   const ok = await appConfirm(`Bạn có chắc muốn xóa vật tư "${code} - ${name}" khỏi danh mục?`, 'Xác nhận xóa vật tư');
   if (!ok) return;
   await callApi(window.api.deleteProduct(id));
@@ -1971,14 +2037,53 @@ function runProdListSearchNow() {
           <td style="font-size:12px;color:#475569;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(p.note || '')}">${escHtml(p.note || '')}</td>
           ${customCols.map((c) => `<td class="${c.col_type === 'number' ? 'num' : ''}">${escHtml(cObj[c.col_key] ?? '')}</td>`).join('')}
           <td style="white-space:nowrap">
+            ${!isAdminReadOnly() ? `
             <button class="btn btn-primary" style="padding:3px 8px;font-size:12px" onclick="pushModalBack(() => openProductsList());openProductModal(${p.id})">Sửa</button>
             <button class="btn btn-danger" style="padding:3px 8px;font-size:12px;margin-left:4px" onclick="deleteProductUI(${p.id}, '${escHtml(p.code).replace(/'/g, "\\'")}', '${escHtml(p.name).replace(/'/g, "\\'")}')">Xóa</button>
+            ` : '<span style="color:#64748b;font-size:12px">Chỉ xem</span>'}
           </td>
         </tr>`;
       }).join('') || `<tr><td colspan="${totalCols}" style="text-align:center;color:#64748b">Không có vật tư nào phù hợp.</td></tr>`}</tbody>
     </table>
     </div>
   `;
+}
+
+async function exportProductsListExcel() {
+  const prods = state.master?.products || [];
+  const rows = prods.map((p, idx) => ({
+    stt: idx + 1,
+    code: p.code || '',
+    name: p.name || '',
+    group_name: p.group_name || 'Chưa phân nhóm',
+    base_unit_name: p.base_unit_name || '',
+    current_stock: Number(p.current_stock || 0),
+    default_import_price: Number(p.default_import_price || 0),
+    default_export_price: Number(p.default_export_price || 0),
+    stock_value: Number(p.current_stock || 0) * Number(p.default_import_price || 0),
+    note: p.note || ''
+  }));
+  const canCost = state.user?.can_view_cost;
+  const payload = {
+    title: 'DANH SÁCH HÀNG HÓA VẬT TƯ TỒN KHO',
+    columns: [
+      { key: 'stt', label: 'STT', width: 7 },
+      { key: 'code', label: 'Mã vật tư', width: 16 },
+      { key: 'name', label: 'Tên hàng hóa / Vật tư', width: 38 },
+      { key: 'group_name', label: 'Nhóm hàng', width: 20 },
+      { key: 'base_unit_name', label: 'ĐVT', width: 10 },
+      { key: 'current_stock', label: 'Tồn hiện tại', width: 14, isNumber: true },
+      ...(canCost ? [
+        { key: 'default_import_price', label: 'Đơn giá nhập', width: 18, isNumber: true, isCurrency: true },
+        { key: 'default_export_price', label: 'Đơn giá bán', width: 18, isNumber: true, isCurrency: true },
+        { key: 'stock_value', label: 'Giá trị tồn kho', width: 22, isNumber: true, isCurrency: true }
+      ] : []),
+      { key: 'note', label: 'Ghi chú', width: 24 }
+    ],
+    rows
+  };
+  const fp = await callApi(window.api.exportExcel(payload));
+  if (fp) showToast('📥 Đã xuất Excel Danh sách Hàng hóa: ' + fp);
 }
 
 function toggleProdInlineEdit() {
@@ -2067,6 +2172,7 @@ async function deleteCustomColumnUI(colKey, label) {
 const filterProdListTable = debounce(() => runProdListSearchNow(), 120);
 
 function openPartnerModal(type, editId = null) {
+  if (guardAdminReadOnly()) return;
   const existing = editId ? state.master.partners.find((p) => p.id === editId) : null;
   const label = type === 'NCC' ? 'Nhà cung cấp' : 'Bộ phận / Đội thi công';
   openModal(existing ? `Sửa ${label} — ${existing.code}` : `Thêm ${label}`, `
@@ -2134,6 +2240,7 @@ function openPartnersList(type) {
 }
 
 function openWarehouseModal() {
+  if (guardAdminReadOnly()) return;
   openModal('Tạo Kho hàng mới', `
     <div class="form-grid-2">
       <div class="form-group"><label>Mã kho *</label><input id="whCode" placeholder="VD: KHO-TRAM-2" /></div>
@@ -2398,6 +2505,7 @@ const EXCEL_FIELD_OPTIONS = [
 ];
 
 async function importProductsExcel() {
+  if (guardAdminReadOnly()) return;
   showToast('Đang đọc file Excel & tự động nhận diện cột...');
   const info = await callApi(window.api.pickAndInspectExcel({ useAi: true }));
   if (!info) return;
@@ -2753,8 +2861,8 @@ async function openCloudSyncHub() {
           <div style="font-size:15px;font-weight:700;color:${cfg.viewerOnly ? '#64748b' : '#166534'}">☁️⬆️ Sao lưu dữ liệu LÊN đám mây</div>
           <div style="font-size:12.5px;color:#475569;margin-top:4px">Đẩy toàn bộ dữ liệu từ <b>máy này</b> (đang có <b>${prodCount}</b> vật tư) lên đám mây để lưu trữ và chia sẻ cho máy khác.</div>
         </div>
-        <button type="button" class="btn btn-success" style="width:100%;padding:9px;font-weight:700" ${cfg.viewerOnly ? 'disabled title="Máy Quản lý đang khóa đẩy ngược"' : ''} onclick="closeModal(true);quickGitHubBackup()">
-          ${cfg.viewerOnly ? '🔒 Đã khóa (Chế độ Chỉ xem)' : '⬆️ Đẩy dữ liệu LÊN đám mây'}
+        <button type="button" class="btn btn-success" style="width:100%;padding:9px;font-weight:700" ${(cfg.viewerOnly || isAdminReadOnly()) ? 'disabled title="Đã khóa đẩy ngược (Chế độ Chỉ xem)"' : ''} onclick="closeModal(true);quickGitHubBackup()">
+          ${(cfg.viewerOnly || isAdminReadOnly()) ? '🔒 Đã khóa (Chế độ Chỉ xem)' : '⬆️ Đẩy dữ liệu LÊN đám mây'}
         </button>
       </div>
       <div style="border:2px solid #0284c7;border-radius:8px;padding:14px;background:#f0f9ff;display:flex;flex-direction:column;justify-content:space-between;gap:10px">
@@ -2819,6 +2927,7 @@ async function pullLatestFromCloudUI(btnEl) {
 }
 
 async function quickGitHubBackup() {
+  if (guardAdminReadOnly()) return;
   const cfg = await callApi(window.api.ghLoadConfig());
   if (!cfg.owner || !cfg.repo || !cfg.token) {
     showToast('Chưa cấu hình Đồng bộ đám mây. Vui lòng điền thông tin Repo & Token!');

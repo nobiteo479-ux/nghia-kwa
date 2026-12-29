@@ -163,9 +163,26 @@ function currentUsername() {
 }
 
 function registerIpcHandlers() {
+  const ADMIN_READONLY_BLOCKED_CHANNELS = new Set([
+    'voucher:create', 'voucher:update', 'voucher:delete',
+    'excel:importProducts', 'excel:executeImport', 'excel:pickAndInspect',
+    'master:saveProduct', 'master:bulkUpdateProducts', 'master:deleteProduct',
+    'master:renameCode', 'master:autoCategorize',
+    'master:saveCustomColumn', 'master:deleteCustomColumn',
+    'master:savePartner', 'master:deletePartner',
+    'master:saveWarehouse', 'master:saveLocation', 'master:deleteLocation',
+    'master:saveUnit', 'master:deleteUnit', 'master:saveGroup',
+    'template:save', 'template:delete',
+    'report:calcWeightedCost',
+    'gh:backupNow'
+  ]);
+
   const safeHandle = (channel, fn) => {
     ipcMain.handle(channel, async (event, ...args) => {
       try {
+        if (activeSessionUser && activeSessionUser.role === 'ADMIN' && ADMIN_READONLY_BLOCKED_CHANNELS.has(channel)) {
+          throw new Error('🔒 Tài khoản Quản trị viên (ADMIN) đang ở chế độ CHỈ XEM — đã khóa toàn bộ quyền Nhập/Xuất và Chỉnh sửa dữ liệu kho!');
+        }
         const result = await fn(...args);
         const AUTO_PUSH_CHANNELS = new Set([
           'excel:importProducts', 'excel:executeImport',
@@ -522,6 +539,7 @@ let isQuittingFinal = false;
 
 function scheduleAutoCloudSync(reason = 'change', delayMs = 4000) {
   if (!db || !githubSync) return;
+  if (activeSessionUser && activeSessionUser.role === 'ADMIN') return;
   const cfg = githubSync.loadConfig();
   if (!cfg.owner || !cfg.repo || !cfg.token || cfg.autoSync === false || cfg.viewerOnly) return;
   if (autoSyncDebounceTimer) clearTimeout(autoSyncDebounceTimer);
