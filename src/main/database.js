@@ -221,7 +221,12 @@ class WarehouseDB {
   }
 
   close() {
-    if (this.db) this.db.close();
+    if (this.db) {
+      try { this.db.pragma('wal_checkpoint(TRUNCATE)'); } catch {}
+      try { this.db.pragma('journal_mode = DELETE'); } catch {}
+      try { this.db.close(); } catch {}
+      this.db = null;
+    }
   }
 
   createConsistentSnapshot(targetFilePath) {

@@ -398,21 +398,46 @@ class GitHubSyncService {
       }
     }
 
-    // Xóa file WAL/SHM cũ trước khi ghi file mới (tránh SQLite đọc lại WAL cũ!)
+    // Đợi nhẹ để Windows nhả hẳn file handle SQLite sau khi đóng DB
+    await sleep(120);
+
+    // Xóa file WAL/SHM cũ trước khi ghi file mới (tránh SQLite đọc lại WAL cũ & chống lỗi EBUSY trên Windows)
     for (const suffix of ['-wal', '-shm']) {
-      if (fs.existsSync(targetDbPath + suffix)) {
-        await retryOp(() => fs.unlinkSync(targetDbPath + suffix));
+      const sidePath = targetDbPath + suffix;
+      if (fs.existsSync(sidePath)) {
+        try {
+          await retryOp(() => fs.unlinkSync(sidePath), 10);
+        } catch (err) {
+          if (err && (err.code === 'EBUSY' || err.code === 'EPERM' || err.code === 'EACCES')) {
+            // Nếu Windows Defender hoặc tiến trình khác giữ khóa tạm: thử cắt rỗng file về 0 byte
+            try {
+              fs.truncateSync(sidePath, 0);
+            } catch {
+              throw new Error('Tệp dữ liệu (kho_data.db-wal) đang bị một cửa sổ NGHIA KWA khác hoặc phần mềm diệt virus khóa tạm thời. Hãy tắt hết các cửa sổ NGHIA KWA khác rồi bấm Đồng bộ lại!');
+            }
+          } else {
+            throw err;
+          }
+        }
       }
     }
 
     const tmpTarget = `${targetDbPath}.incoming`;
     fs.writeFileSync(tmpTarget, dbBuf);
     try {
-      await retryOp(() => fs.renameSync(tmpTarget, targetDbPath));
+      await retryOp(() => fs.renameSync(tmpTarget, targetDbPath), 10);
     } catch {
-      await retryOp(() => fs.writeFileSync(targetDbPath, dbBuf));
-      if (fs.existsSync(tmpTarget)) {
-        try { fs.unlinkSync(tmpTarget); } catch {}
+      try {
+        await retryOp(() => fs.writeFileSync(targetDbPath, dbBuf), 10);
+      } catch (err) {
+        if (err && (err.code === 'EBUSY' || err.code === 'EPERM' || err.code === 'EACCES')) {
+          throw new Error('Tệp kho_data.db đang bị khóa bởi một cửa sổ NGHIA KWA khác. Hãy đóng hết cửa sổ NGHIA KWA rồi mở lại và thử đồng bộ!');
+        }
+        throw err;
+      } finally {
+        if (fs.existsSync(tmpTarget)) {
+          try { fs.unlinkSync(tmpTarget); } catch {}
+        }
       }
     }
     return true;

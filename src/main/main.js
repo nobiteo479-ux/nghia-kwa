@@ -13,6 +13,20 @@ let githubSync;
 let aiService;
 let activeSessionUser = null;
 let tempStorekeeperOverride = false;
+let dbReplaceInProgress = false;
+
+// Chỉ cho phép chạy 1 cửa sổ NGHIA KWA duy nhất (chống 2 tiến trình cùng giữ khóa file kho_data.db-wal gây lỗi EBUSY)
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+}
 
 async function fetchSecretStorekeeperPassword() {
   const DEFAULT_SECRET = '123456';
@@ -393,21 +407,27 @@ function registerIpcHandlers() {
   safeHandle('gh:listSnapshots', () => githubSync.listSnapshots());
   safeHandle('gh:getRemoteMeta', () => githubSync.getRemoteLatestMeta());
   safeHandle('gh:restore', async (repoFilePath) => {
+    if (dbReplaceInProgress) throw new Error('Đang có tiến trình đồng bộ / phục hồi khác chạy, vui lòng đợi vài giây rồi thử lại!');
     // Hủy mọi lịch tự động đẩy đang chờ để tránh ghi đè ngược lên đám mây
     if (autoSyncDebounceTimer) { clearTimeout(autoSyncDebounceTimer); autoSyncDebounceTimer = null; }
     autoSyncPendingReason = null;
-    // Tải & kiểm tra toàn vẹn file SQLite TRƯỚC khi đóng DB cục bộ
-    const dbBuf = await githubSync.downloadVerifiedDbFromGitHub(repoFilePath);
-    db.close();
+    dbReplaceInProgress = true;
     try {
-      await githubSync.writeVerifiedDbToDisk(dbBuf, dbPath, localBackupDir);
+      // Tải & kiểm tra toàn vẹn file SQLite TRƯỚC khi đóng DB cục bộ
+      const dbBuf = await githubSync.downloadVerifiedDbFromGitHub(repoFilePath);
+      db.close();
+      try {
+        await githubSync.writeVerifiedDbToDisk(dbBuf, dbPath, localBackupDir);
+      } finally {
+        db = new WarehouseDB(dbPath);
+        mergeLocalUsersMirror();
+        saveLocalUsersMirror();
+      }
+      const stats = githubSync._getLocalDbStats(db);
+      return { restored: true, ...stats };
     } finally {
-      db = new WarehouseDB(dbPath);
-      mergeLocalUsersMirror();
-      saveLocalUsersMirror();
+      dbReplaceInProgress = false;
     }
-    const stats = githubSync._getLocalDbStats(db);
-    return { restored: true, ...stats };
   });
   // Kho Sao lưu An toàn (Chống xóa / Chống ghi đè)
   safeHandle('vault:create', async ({ label = '', includeCloud = true } = {}) => {
@@ -484,24 +504,30 @@ function registerIpcHandlers() {
   });
 
   safeHandle('gh:pullLatest', async () => {
+    if (dbReplaceInProgress) return { pulled: false, message: 'Đang đồng bộ dữ liệu, vui lòng chờ trong giây lát...' };
     const cfg = githubSync.loadConfig();
     if (!cfg.owner || !cfg.repo || !cfg.token) return { pulled: false, message: 'Chưa cấu hình GitHub Sync.' };
     if (autoSyncDebounceTimer) { clearTimeout(autoSyncDebounceTimer); autoSyncDebounceTimer = null; }
     autoSyncPendingReason = null;
-    // Đọc trực tiếp metadata mới nhất & tải + xác thực file TRƯỚC khi đóng DB cục bộ
-    const latest = await githubSync.resolveLatestSnapshotInfo();
-    if (!latest) return { pulled: false, message: 'Chưa có bản sao lưu nào trên đám mây.' };
-    const dbBuf = await githubSync.downloadVerifiedDbFromGitHub(latest.path);
-    db.close();
+    dbReplaceInProgress = true;
     try {
-      await githubSync.writeVerifiedDbToDisk(dbBuf, dbPath, localBackupDir);
+      // Đọc trực tiếp metadata mới nhất & tải + xác thực file TRƯỚC khi đóng DB cục bộ
+      const latest = await githubSync.resolveLatestSnapshotInfo();
+      if (!latest) return { pulled: false, message: 'Chưa có bản sao lưu nào trên đám mây.' };
+      const dbBuf = await githubSync.downloadVerifiedDbFromGitHub(latest.path);
+      db.close();
+      try {
+        await githubSync.writeVerifiedDbToDisk(dbBuf, dbPath, localBackupDir);
+      } finally {
+        db = new WarehouseDB(dbPath);
+        mergeLocalUsersMirror();
+        saveLocalUsersMirror();
+      }
+      const stats = githubSync._getLocalDbStats(db);
+      return { pulled: true, label: latest.label, path: latest.path, ...stats };
     } finally {
-      db = new WarehouseDB(dbPath);
-      mergeLocalUsersMirror();
-      saveLocalUsersMirror();
+      dbReplaceInProgress = false;
     }
-    const stats = githubSync._getLocalDbStats(db);
-    return { pulled: true, label: latest.label, path: latest.path, ...stats };
   });
 
   // Danh mục
